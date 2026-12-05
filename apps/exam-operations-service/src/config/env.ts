@@ -20,9 +20,18 @@ export function formatError(error: unknown): string {
   return String(error);
 }
 
+/**
+ * Reads ADMIN_API_KEY at runtime without a hardcoded fallback key.
+ */
+export function getAdminApiKey(): string | null {
+  const key = process.env.ADMIN_API_KEY?.trim();
+  return key && key.length > 0 ? key : null;
+}
+
 export const env = {
   port: Number(process.env.PORT ?? 4002),
   nodeEnv: process.env.NODE_ENV ?? 'development',
+  corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:5173',
   databaseUrl:
     process.env.DATABASE_URL ??
     'postgresql://parikshahub:parikshahub_secret@localhost:5432/exam_ops_db?schema=public',

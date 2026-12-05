@@ -132,6 +132,8 @@ services:
     environment:
       PORT: 4002
       NODE_ENV: ${NODE_ENV:-development}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${EXAM_OPS_DB:-exam_ops_db}?schema=public
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -167,6 +169,8 @@ services:
       - "${PORT:-4000}:4000"
     depends_on:
       application-service:
+        condition: service_healthy
+      exam-operations-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4000/gateway-health || exit 1"]

@@ -78,7 +78,7 @@ describe('Exam Operations Service foundation API', () => {
   });
 
   it('returns 404 JSON for unimplemented routes', async () => {
-    const { statusCode, body } = await invokeApp('GET', '/api/ops/centres');
+    const { statusCode, body } = await invokeApp('GET', '/api/ops/nonexistent');
 
     expect(statusCode).toBe(404);
     expect(body.error).toBe('API route not found');
