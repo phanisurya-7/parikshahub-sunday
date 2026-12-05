@@ -91,6 +91,24 @@ model CentreAllocation {
   @@map("centre_allocations")
 }
 
+model ConfirmedApplicationRef {
+  id                String   @id @default(uuid()) @db.Uuid
+  applicationId     String   @unique @map("application_id") @db.Uuid
+  applicationNumber String   @map("application_number") @db.VarChar(50)
+  candidateId       String   @map("candidate_id") @db.Uuid
+  candidateFullName String   @map("candidate_full_name") @db.VarChar(150)
+  examId            String   @map("exam_id") @db.Uuid
+  sourceEventId     String   @unique @map("source_event_id") @db.Uuid
+  confirmedAt       DateTime @map("confirmed_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([examId])
+  @@index([candidateId])
+  @@index([confirmedAt])
+  @@map("confirmed_application_refs")
+}
+
 model AdmitCard {
   id             String          @id @default(uuid()) @db.Uuid
   allocationId   String          @map("allocation_id") @db.Uuid

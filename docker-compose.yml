@@ -122,6 +122,7 @@ services:
         condition: service_healthy
 
   exam-operations-service:
+    image: parikshahub-exam-operations:latest
     build:
       context: .
       dockerfile: apps/exam-operations-service/Dockerfile
@@ -155,6 +156,40 @@ services:
           "fetch('http://127.0.0.1:4002/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
         ]
       interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  exam-operations-consumer-worker:
+    image: parikshahub-exam-operations:latest
+    build:
+      context: .
+      dockerfile: apps/exam-operations-service/Dockerfile
+    container_name: parikshahub-exam-operations-consumer-worker
+    restart: unless-stopped
+    command: ["npm", "run", "worker", "--workspace=apps/exam-operations-service"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${EXAM_OPS_DB:-exam_ops_db}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CONSUMER_CONCURRENCY: ${CONSUMER_CONCURRENCY:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      exam-operations-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const net=require('net'); Promise.all([new Promise((res,rej)=>{const s=net.connect(5432,'postgres',()=>{s.end();res();});s.on('error',rej);}),new Promise((res,rej)=>{const s=net.connect(6379,'redis',()=>{s.end();res();});s.on('error',rej);})]).then(()=>process.exit(0)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
       timeout: 5s
       retries: 5
       start_period: 10s

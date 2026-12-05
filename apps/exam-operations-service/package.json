@@ -6,17 +6,21 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "worker": "node dist/worker.js",
+    "worker:dev": "tsx watch src/worker.ts",
     "test": "vitest run",
-    "test:pg": "vitest run src/__tests__/schema.pg.test.ts src/__tests__/centre.pg.test.ts src/__tests__/allocation.pg.test.ts",
+    "test:pg": "vitest run src/__tests__/schema.pg.test.ts src/__tests__/centre.pg.test.ts src/__tests__/allocation.pg.test.ts src/__tests__/consumer.pg.test.ts",
     "prisma:generate": "prisma generate"
   },
   "dependencies": {
     "@parikshahub/contracts": "0.1.0",
     "@prisma/client": "^6.8.2",
+    "bullmq": "^5.53.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
     "express": "^4.21.2",
+    "ioredis": "^5.6.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
