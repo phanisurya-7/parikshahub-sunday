@@ -1,0 +1,20 @@
+DROP TABLE IF EXISTS "outbox_events";
+DROP TABLE IF EXISTS "processed_events";
+DROP TABLE IF EXISTS "objection_audit_logs";
+DROP INDEX IF EXISTS "objection_payments_one_paid_or_refunded_idx";
+DROP TABLE IF EXISTS "objection_payments";
+DROP TABLE IF EXISTS "objections";
+DROP TABLE IF EXISTS "scoring_jobs";
+DROP INDEX IF EXISTS "candidate_scores_one_current_per_app_idx";
+DROP TABLE IF EXISTS "candidate_scores";
+DROP TABLE IF EXISTS "answer_key_versions";
+DROP TABLE IF EXISTS "answer_sheet_refs";
+DROP TABLE IF EXISTS "confirmed_application_refs";
+DROP TABLE IF EXISTS "exam_refs";
+
+DROP TYPE IF EXISTS "OutboxStatus";
+DROP TYPE IF EXISTS "ObjectionPaymentStatus";
+DROP TYPE IF EXISTS "ObjectionStatus";
+DROP TYPE IF EXISTS "ScoringJobStatus";
+DROP TYPE IF EXISTS "ScoringOutcomeStatus";
+DROP TYPE IF EXISTS "AnswerKeyStatus";

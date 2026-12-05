@@ -23,6 +23,13 @@ Service URLs once running:
 - **Silo Web Console:** http://localhost:9001
 - **Silo S3 API:** http://localhost:9000
 
+## Architecture & Phase Lifecycles
+- **Services behind API Gateway (`:4000`):**
+  - `apps/backend` (`:4001`, `/api/*`, `parikshahub` DB) — Auth, Exams Catalog, Applications, Payments, Outbox Relay
+  - `apps/exam-operations-service` (`:4002`, `/api/ops/*`, `exam_ops_db`) — Centres, Deterministic Allocation, Admit Cards, Resumable Answer-Sheet Uploads & Quarantine
+  - `apps/result-service` (`:4003`, `/api/results/*`, `result_db`) — Answer-Key Versioning, Scoring Worker, Objections, At-Most-Once Refunds, Rescoring
+- **Detailed H5 + H6 Lifecycles & API Reference:** See [docs/H5_H6_LIFECYCLES.md](docs/H5_H6_LIFECYCLES.md).
+
 Stop all containers:
 
 ```bash

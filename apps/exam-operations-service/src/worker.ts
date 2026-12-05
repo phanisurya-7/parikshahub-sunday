@@ -1,6 +1,7 @@
 import { env } from './config/env';
 import { checkDatabaseConnection, prisma } from './config/prisma';
 import { checkRedisConnection, redis } from './config/redis';
+import { OutboxRelay } from './outbox/relay';
 import { createExamOpsEventsWorker } from './workers/examOpsEvents.worker';
 
 async function startWorker() {
@@ -17,11 +18,15 @@ async function startWorker() {
 
   const concurrency = Number(process.env.CONSUMER_CONCURRENCY ?? 5);
   const worker = createExamOpsEventsWorker({ concurrency });
+  const outboxRelay = new OutboxRelay({
+    pollIntervalMs: Number(process.env.OUTBOX_POLL_INTERVAL_MS ?? 500),
+  });
 
   await worker.waitUntilReady();
+  outboxRelay.start();
 
   console.log(
-    `[exam-ops-worker] Ready and listening on queue "exam-ops.events" (env=${env.nodeEnv}, concurrency=${concurrency}, redis=${env.redisHost}:${env.redisPort})`
+    `[exam-ops-worker] Ready: consumer on "exam-ops.events" + outbox relay (env=${env.nodeEnv}, concurrency=${concurrency}, redis=${env.redisHost}:${env.redisPort})`
   );
 
   let shuttingDown = false;
@@ -31,6 +36,7 @@ async function startWorker() {
     }
     shuttingDown = true;
     console.log(`[exam-ops-worker] Received ${signal}, shutting down cleanly...`);
+    await outboxRelay.stop();
     await worker.close();
     await redis.quit().catch(() => {});
     await prisma.$disconnect();

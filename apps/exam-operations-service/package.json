@@ -12,7 +12,7 @@
     "admit-card:worker:dev": "tsx watch src/admitCardWorker.ts",
     "prisma:migrate:deploy": "prisma migrate deploy",
     "test": "vitest run",
-    "test:pg": "vitest run src/__tests__/schema.pg.test.ts src/__tests__/centre.pg.test.ts src/__tests__/allocation.pg.test.ts src/__tests__/consumer.pg.test.ts src/__tests__/admitCard.pg.test.ts",
+    "test:pg": "vitest run src/__tests__/schema.pg.test.ts src/__tests__/centre.pg.test.ts src/__tests__/allocation.pg.test.ts src/__tests__/consumer.pg.test.ts src/__tests__/admitCard.pg.test.ts src/__tests__/answerSheet.pg.test.ts",
     "prisma:generate": "prisma generate"
   },
   "dependencies": {

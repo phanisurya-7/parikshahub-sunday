@@ -13,6 +13,14 @@ export const MINIO_BUCKET = env.minioBucket;
 
 export interface ObjectStorageAdapter {
   ensureBucketExists(): Promise<void>;
+  putObjectBuffer(
+    objectKey: string,
+    buffer: Buffer,
+    contentType: string,
+    metadata?: Record<string, string>
+  ): Promise<void>;
+  getObjectBuffer(objectKey: string): Promise<Buffer>;
+  removeObjectSafe(objectKey: string): Promise<void>;
   uploadPdf(objectKey: string, buffer: Buffer, metadata?: Record<string, string>): Promise<void>;
   getPdfBuffer(objectKey: string): Promise<Buffer>;
 }
@@ -44,19 +52,26 @@ export async function checkMinioConnection(): Promise<ServiceStatus> {
   }
 }
 
-export async function uploadAdmitCardPdf(
+/**
+ * Uploads an arbitrary binary or JSON payload buffer to Silo/MinIO.
+ */
+export async function putObjectBuffer(
   objectKey: string,
   buffer: Buffer,
+  contentType: string,
   metadata: Record<string, string> = {}
 ): Promise<void> {
   await ensureBucketExists();
   await minioClient.putObject(MINIO_BUCKET, objectKey, buffer, buffer.length, {
-    'Content-Type': 'application/pdf',
+    'Content-Type': contentType,
     ...metadata,
   });
 }
 
-export async function downloadAdmitCardPdf(objectKey: string): Promise<Buffer> {
+/**
+ * Downloads an object from Silo/MinIO and returns its full Buffer.
+ */
+export async function getObjectBuffer(objectKey: string): Promise<Buffer> {
   const stream = await minioClient.getObject(MINIO_BUCKET, objectKey);
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
@@ -65,8 +80,34 @@ export async function downloadAdmitCardPdf(objectKey: string): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * Best-effort object removal used for temporary chunk staging cleanup.
+ */
+export async function removeObjectSafe(objectKey: string): Promise<void> {
+  try {
+    await minioClient.removeObject(MINIO_BUCKET, objectKey);
+  } catch {
+    // Ignore missing object or transient cleanup failures
+  }
+}
+
+export async function uploadAdmitCardPdf(
+  objectKey: string,
+  buffer: Buffer,
+  metadata: Record<string, string> = {}
+): Promise<void> {
+  await putObjectBuffer(objectKey, buffer, 'application/pdf', metadata);
+}
+
+export async function downloadAdmitCardPdf(objectKey: string): Promise<Buffer> {
+  return getObjectBuffer(objectKey);
+}
+
 export const defaultObjectStorage: ObjectStorageAdapter = {
   ensureBucketExists,
+  putObjectBuffer,
+  getObjectBuffer,
+  removeObjectSafe,
   uploadPdf: uploadAdmitCardPdf,
   getPdfBuffer: downloadAdmitCardPdf,
 };

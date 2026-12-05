@@ -36,6 +36,22 @@ enum AdmitCardJobStatus {
   FAILED
 }
 
+enum AnswerSheetUploadStatus {
+  INITIATED
+  UPLOADING
+  UPLOADED
+  PROCESSING
+  COMPLETED
+  QUARANTINED
+  FAILED
+}
+
+enum ManualReviewDecision {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
 enum OutboxStatus {
   PENDING
   PUBLISHED
@@ -88,6 +104,7 @@ model CentreAllocation {
 
   centre     ExamCentre  @relation(fields: [centreId], references: [id], onDelete: Restrict)
   admitCards AdmitCard[]
+  uploads    AnswerSheetUpload[]
 
   @@unique([examId, applicationId])
   @@unique([examId, centreId, seatNumber])
@@ -163,6 +180,52 @@ model AdmitCardJob {
   @@index([examId, status])
   @@index([applicationId, queuedAt(sort: Desc)])
   @@map("admit_card_jobs")
+}
+
+model AnswerSheetUpload {
+  id                 String                  @id @default(uuid()) @db.Uuid
+  examId             String                  @map("exam_id") @db.Uuid
+  applicationId      String                  @map("application_id") @db.Uuid
+  candidateId        String                  @map("candidate_id") @db.Uuid
+  allocationId       String                  @map("allocation_id") @db.Uuid
+  rollNumber         String                  @map("roll_number") @db.VarChar(60)
+  idempotencyKey     String                  @unique @map("idempotency_key") @db.VarChar(180)
+  mimeType           String                  @map("mime_type") @db.VarChar(100)
+  totalChunks        Int                     @map("total_chunks")
+  totalSizeBytes     Int                     @map("total_size_bytes")
+  expectedSha256     String                  @map("expected_sha256") @db.VarChar(64)
+  actualSha256       String?                 @map("actual_sha256") @db.VarChar(64)
+  objectKey          String?                 @map("object_key") @db.VarChar(255)
+  status             AnswerSheetUploadStatus @default(INITIATED)
+  reviewStatus       ManualReviewDecision?   @map("review_status")
+  quarantineReason   String?                 @map("quarantine_reason") @db.VarChar(500)
+  reviewDecisionNote String?                 @map("review_decision_note") @db.VarChar(500)
+  reviewedAt         DateTime?               @map("reviewed_at")
+  completedAt        DateTime?               @map("completed_at")
+  createdAt          DateTime                @default(now()) @map("created_at")
+  updatedAt          DateTime                @updatedAt @map("updated_at")
+
+  allocation CentreAllocation   @relation(fields: [allocationId], references: [id], onDelete: Restrict)
+  chunks     AnswerSheetChunk[]
+
+  @@index([examId, applicationId])
+  @@index([examId, status])
+  @@map("answer_sheet_uploads")
+}
+
+model AnswerSheetChunk {
+  id          String   @id @default(uuid()) @db.Uuid
+  uploadId    String   @map("upload_id") @db.Uuid
+  chunkIndex  Int      @map("chunk_index")
+  chunkSha256 String   @map("chunk_sha256") @db.VarChar(64)
+  byteLength  Int      @map("byte_length")
+  objectKey   String   @map("object_key") @db.VarChar(255)
+  uploadedAt  DateTime @default(now()) @map("uploaded_at")
+
+  upload AnswerSheetUpload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+
+  @@unique([uploadId, chunkIndex])
+  @@map("answer_sheet_chunks")
 }
 
 model ProcessedEvent {

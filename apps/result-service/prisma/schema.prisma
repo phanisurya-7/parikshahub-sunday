@@ -1,0 +1,277 @@
+// Result Service Database Schema (result_db)
+// Owns synchronized catalog/application/upload references, versioned answer keys,
+// deterministic candidate scores (with historical run preservation), scoring jobs,
+// objections, objection payments/refunds, audit logs, idempotent inbox, and outbox.
+
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../generated/prisma"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AnswerKeyStatus {
+  DRAFT
+  PUBLISHED
+  SUPERSEDED
+}
+
+enum ScoringOutcomeStatus {
+  SCORED
+  MANUAL_REVIEW_REQUIRED
+}
+
+enum ScoringJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  MANUAL_REVIEW_REQUIRED
+  FAILED
+}
+
+enum ObjectionStatus {
+  SUBMITTED
+  PAID
+  UNDER_REVIEW
+  ACCEPTED
+  REJECTED
+}
+
+enum ObjectionPaymentStatus {
+  INITIATED
+  PAID
+  REFUNDED
+  FAILED
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+}
+
+model ExamRef {
+  id           String   @id @default(uuid()) @db.Uuid
+  sourceExamId String   @unique @map("source_exam_id") @db.Uuid
+  examCode     String   @unique @map("exam_code") @db.VarChar(40)
+  title        String   @db.VarChar(200)
+  status       String   @db.VarChar(40)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@map("exam_refs")
+}
+
+model ConfirmedApplicationRef {
+  id                String   @id @default(uuid()) @db.Uuid
+  applicationId     String   @unique @map("application_id") @db.Uuid
+  applicationNumber String   @map("application_number") @db.VarChar(50)
+  candidateId       String   @map("candidate_id") @db.Uuid
+  candidateFullName String   @map("candidate_full_name") @db.VarChar(150)
+  examId            String   @map("exam_id") @db.Uuid
+  sourceEventId     String   @unique @map("source_event_id") @db.Uuid
+  confirmedAt       DateTime @map("confirmed_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([examId])
+  @@index([candidateId])
+  @@map("confirmed_application_refs")
+}
+
+model AnswerSheetRef {
+  id             String   @id @default(uuid()) @db.Uuid
+  uploadId       String   @unique @map("upload_id") @db.Uuid
+  examId         String   @map("exam_id") @db.Uuid
+  applicationId  String   @unique @map("application_id") @db.Uuid
+  rollNumber     String   @map("roll_number") @db.VarChar(60)
+  s3Bucket       String   @map("s3_bucket") @db.VarChar(120)
+  s3Key          String   @map("s3_key") @db.VarChar(255)
+  checksumSha256 String   @map("checksum_sha256") @db.VarChar(64)
+  sourceEventId  String   @unique @map("source_event_id") @db.Uuid
+  uploadedAt     DateTime @map("uploaded_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  scores      CandidateScore[]
+  scoringJobs ScoringJob[]
+
+  @@index([examId])
+  @@map("answer_sheet_refs")
+}
+
+model AnswerKeyVersion {
+  id             String          @id @default(uuid()) @db.Uuid
+  examId         String          @map("exam_id") @db.Uuid
+  version        Int
+  isFinal        Boolean         @default(false) @map("is_final")
+  status         AnswerKeyStatus @default(DRAFT)
+  questions      Json
+  totalQuestions Int             @map("total_questions")
+  revisionNote   String?         @map("revision_note") @db.VarChar(500)
+  publishedAt    DateTime?       @map("published_at")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  scores      CandidateScore[]
+  scoringJobs ScoringJob[]
+  objections  Objection[]
+
+  @@unique([examId, version])
+  @@index([examId, status])
+  @@map("answer_key_versions")
+}
+
+model CandidateScore {
+  id                 String               @id @default(uuid()) @db.Uuid
+  examId             String               @map("exam_id") @db.Uuid
+  applicationId      String               @map("application_id") @db.Uuid
+  candidateId        String               @map("candidate_id") @db.Uuid
+  rollNumber         String               @map("roll_number") @db.VarChar(60)
+  answerSheetRefId   String               @map("answer_sheet_ref_id") @db.Uuid
+  answerKeyVersionId String               @map("answer_key_version_id") @db.Uuid
+  scoringVersion     Int                  @default(1) @map("scoring_version")
+  status             ScoringOutcomeStatus @default(SCORED)
+  rawScore           Float                @map("raw_score")
+  maxScore           Float                @map("max_score")
+  correctCount       Int                  @map("correct_count")
+  incorrectCount     Int                  @map("incorrect_count")
+  unattemptedCount   Int                  @map("unattempted_count")
+  droppedCount       Int                  @default(0) @map("dropped_count")
+  questionBreakdown  Json                 @map("question_breakdown")
+  manualReviewReason String?              @map("manual_review_reason") @db.VarChar(500)
+  isCurrent          Boolean              @default(true) @map("is_current")
+  scoredAt           DateTime             @default(now()) @map("scored_at")
+  createdAt          DateTime             @default(now()) @map("created_at")
+
+  answerSheetRef   AnswerSheetRef   @relation(fields: [answerSheetRefId], references: [id], onDelete: Restrict)
+  answerKeyVersion AnswerKeyVersion @relation(fields: [answerKeyVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([applicationId, answerKeyVersionId, scoringVersion])
+  @@index([examId, applicationId, isCurrent])
+  @@index([examId, status])
+  @@index([answerKeyVersionId])
+  @@map("candidate_scores")
+}
+
+model ScoringJob {
+  id                 String           @id @default(uuid()) @db.Uuid
+  examId             String           @map("exam_id") @db.Uuid
+  applicationId      String           @map("application_id") @db.Uuid
+  answerSheetRefId   String           @map("answer_sheet_ref_id") @db.Uuid
+  answerKeyVersionId String           @map("answer_key_version_id") @db.Uuid
+  bullmqJobId        String           @unique @map("bullmq_job_id") @db.VarChar(180)
+  correlationId      String           @map("correlation_id") @db.Uuid
+  triggerReason      String?          @map("trigger_reason") @db.VarChar(200)
+  status             ScoringJobStatus @default(QUEUED)
+  attempts           Int              @default(0)
+  lastError          String?          @map("last_error") @db.VarChar(500)
+  candidateScoreId   String?          @map("candidate_score_id") @db.Uuid
+  queuedAt           DateTime         @default(now()) @map("queued_at")
+  startedAt          DateTime?        @map("started_at")
+  completedAt        DateTime?        @map("completed_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  answerSheetRef   AnswerSheetRef   @relation(fields: [answerSheetRefId], references: [id], onDelete: Restrict)
+  answerKeyVersion AnswerKeyVersion @relation(fields: [answerKeyVersionId], references: [id], onDelete: Restrict)
+
+  @@index([examId, status])
+  @@index([applicationId, queuedAt(sort: Desc)])
+  @@map("scoring_jobs")
+}
+
+model Objection {
+  id                 String          @id @default(uuid()) @db.Uuid
+  examId             String          @map("exam_id") @db.Uuid
+  applicationId      String          @map("application_id") @db.Uuid
+  candidateId        String          @map("candidate_id") @db.Uuid
+  answerKeyVersionId String          @map("answer_key_version_id") @db.Uuid
+  questionId         String          @map("question_id") @db.VarChar(80)
+  claimedAnswer      String          @map("claimed_answer") @db.VarChar(120)
+  rationale          String          @db.VarChar(2000)
+  attachmentS3Key    String?         @map("attachment_s3_key") @db.VarChar(255)
+  feeAmountInPaise   Int             @default(50000) @map("fee_amount_in_paise")
+  status             ObjectionStatus @default(SUBMITTED)
+  reviewedBy         String?         @map("reviewed_by") @db.VarChar(120)
+  resolutionNote     String?         @map("resolution_note") @db.VarChar(1000)
+  resolvedAt         DateTime?       @map("resolved_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  answerKeyVersion AnswerKeyVersion    @relation(fields: [answerKeyVersionId], references: [id], onDelete: Restrict)
+  payments         ObjectionPayment[]
+  auditLogs        ObjectionAuditLog[]
+
+  @@unique([examId, applicationId, answerKeyVersionId, questionId])
+  @@index([examId, status])
+  @@index([candidateId])
+  @@map("objections")
+}
+
+model ObjectionPayment {
+  id                   String                 @id @default(uuid()) @db.Uuid
+  objectionId          String                 @map("objection_id") @db.Uuid
+  candidateId          String                 @map("candidate_id") @db.Uuid
+  idempotencyKey       String                 @unique @map("idempotency_key") @db.VarChar(180)
+  amountInPaise        Int                    @map("amount_in_paise")
+  status               ObjectionPaymentStatus @default(INITIATED)
+  providerRef          String?                @map("provider_ref") @db.VarChar(120)
+  refundIdempotencyKey String?                @unique @map("refund_idempotency_key") @db.VarChar(180)
+  refundedAt           DateTime?              @map("refunded_at")
+  createdAt            DateTime               @default(now()) @map("created_at")
+  updatedAt            DateTime               @updatedAt @map("updated_at")
+
+  objection Objection @relation(fields: [objectionId], references: [id], onDelete: Cascade)
+
+  @@index([objectionId, status])
+  @@map("objection_payments")
+}
+
+model ObjectionAuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  objectionId String   @map("objection_id") @db.Uuid
+  actorType   String   @map("actor_type") @db.VarChar(40)
+  actorId     String   @map("actor_id") @db.VarChar(120)
+  fromStatus  String?  @map("from_status") @db.VarChar(40)
+  toStatus    String   @map("to_status") @db.VarChar(40)
+  action      String   @db.VarChar(80)
+  note        String?  @db.VarChar(1000)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  objection Objection @relation(fields: [objectionId], references: [id], onDelete: Cascade)
+
+  @@index([objectionId, createdAt])
+  @@map("objection_audit_logs")
+}
+
+model ProcessedEvent {
+  eventId      String   @map("event_id") @db.Uuid
+  consumerName String   @map("consumer_name") @db.VarChar(100)
+  processedAt  DateTime @default(now()) @map("processed_at")
+
+  @@id([eventId, consumerName])
+  @@index([processedAt])
+  @@map("processed_events")
+}
+
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  aggregateType String       @map("aggregate_type") @db.VarChar(80)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(120)
+  eventType     String       @map("event_type") @db.VarChar(80)
+  eventVersion  Int          @default(1) @map("event_version")
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now()) @map("next_attempt_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  publishedAt   DateTime?    @map("published_at")
+
+  @@index([status, nextAttemptAt, createdAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_events")
+}
