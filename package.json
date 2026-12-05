@@ -1,0 +1,18 @@
+{
+  "name": "parikshahub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ParikshaHub monorepo (Phase 1 foundation)",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:backend": "npm run dev --workspace=apps/backend",
+    "dev:frontend": "npm run dev --workspace=apps/frontend",
+    "build": "npm run build --workspaces",
+    "test": "npm run test --workspaces",
+    "docker:up": "docker compose up --build",
+    "docker:down": "docker compose down"
+  }
+}

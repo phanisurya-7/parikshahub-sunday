@@ -1,0 +1,46 @@
+:root {
+  /* Official ParikshaHub Color Palette */
+  --color-primary-navy: #12315b;
+  --color-primary-navy-dark: #0c2342;
+  --color-secondary-blue: #2457a7;
+  --color-secondary-blue-hover: #1c4688;
+  --color-accent-saffron: #f28c28;
+  --color-success: #198754;
+  --color-success-text: #11653e;
+  --color-success-bg: #e8f5ee;
+  --color-success-border: #a3d9bc;
+
+  /* Semantic Status Colors */
+  --color-warning: #b45309;
+  --color-warning-bg: #fef3c7;
+  --color-warning-border: #fcd34d;
+  --color-danger: #b91c1c;
+  --color-danger-bg: #fef2f2;
+  --color-danger-border: #fecaca;
+  --color-info: #1d4ed8;
+  --color-info-bg: #eff6ff;
+  --color-info-border: #bfdbfe;
+
+  /* Surfaces & Text */
+  --color-bg: #f5f7fa;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafc;
+  --color-border: #dce3ec;
+  --color-text-primary: #172b4d;
+  --color-text-secondary: #64748b;
+  --color-neutral-text: #475569;
+
+  /* Typography */
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  /* Elevation & Radii */
+  --shadow-sm: 0 1px 3px rgba(18, 49, 91, 0.06);
+  --shadow-md: 0 6px 20px rgba(18, 49, 91, 0.08);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* Layout */
+  --container-max: 1180px;
+  --sidebar-width: 260px;
+}

@@ -1,0 +1,148 @@
+// Prisma Schema for ParikshaHub
+// Phase 2, Step 2.5: Added Exam model and linked ExamApplication to Exam
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ExamStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  ARCHIVED
+}
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+  PAYMENT_PENDING
+  CONFIRMED
+  REJECTED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum OutboxStatus {
+  PENDING
+  PUBLISHED
+}
+
+model Candidate {
+  id           String   @id @default(uuid()) @db.Uuid
+  fullName     String   @map("full_name") @db.VarChar(150)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash")
+  dateOfBirth  DateTime @map("date_of_birth") @db.Date
+  phone        String   @db.VarChar(20)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  applications ExamApplication[]
+
+  @@map("candidates")
+}
+
+model Exam {
+  id                   String     @id @default(uuid()) @db.Uuid
+  examCode             String     @unique @map("exam_code") @db.VarChar(50)
+  title                String     @db.VarChar(200)
+  description          String?    @db.Text
+  applicationStartDate DateTime   @map("application_start_date")
+  applicationEndDate   DateTime   @map("application_end_date")
+  applicationFee       Decimal    @map("application_fee") @db.Decimal(10, 2)
+  status               ExamStatus @default(DRAFT)
+  createdAt            DateTime   @default(now()) @map("created_at")
+  updatedAt            DateTime   @updatedAt @map("updated_at")
+
+  applications ExamApplication[]
+
+  @@index([status])
+  @@index([applicationStartDate, applicationEndDate])
+  @@map("exams")
+}
+
+model ExamApplication {
+  id                String            @id @default(uuid()) @db.Uuid
+  candidateId       String            @map("candidate_id") @db.Uuid
+  examId            String            @map("exam_id") @db.Uuid
+  applicationNumber String            @unique @map("application_number") @db.VarChar(50)
+  status            ApplicationStatus @default(DRAFT)
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Restrict)
+  exam      Exam      @relation(fields: [examId], references: [id], onDelete: Restrict)
+  payments  Payment[]
+
+  @@unique([candidateId, examId])
+  @@index([candidateId])
+  @@index([examId])
+  @@index([status])
+  @@map("exam_applications")
+}
+
+model Payment {
+  id                   String        @id @default(uuid()) @db.Uuid
+  applicationId        String        @map("application_id") @db.Uuid
+  amount               Decimal       @db.Decimal(10, 2)
+  status               PaymentStatus @default(PENDING)
+  gatewayTransactionId String?       @unique @map("gateway_transaction_id") @db.VarChar(120)
+  idempotencyKey       String        @unique @map("idempotency_key") @db.VarChar(120)
+  statusNote           String?       @map("status_note") @db.VarChar(255)
+  createdAt            DateTime      @default(now()) @map("created_at")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  application ExamApplication   @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  transitions PaymentTransition[]
+
+  @@index([applicationId])
+  @@index([status])
+  @@map("payments")
+}
+
+model PaymentTransition {
+  id                   String         @id @default(uuid()) @db.Uuid
+  paymentId            String         @map("payment_id") @db.Uuid
+  fromStatus           PaymentStatus? @map("from_status")
+  toStatus             PaymentStatus  @map("to_status")
+  eventType            String         @map("event_type") @db.VarChar(60)
+  gatewayTransactionId String?        @map("gateway_transaction_id") @db.VarChar(120)
+  note                 String?        @db.VarChar(255)
+  createdAt            DateTime       @default(now()) @map("created_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([createdAt])
+  @@map("payment_transitions")
+}
+
+model OutboxEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  aggregateType String       @map("aggregate_type") @db.VarChar(80)
+  aggregateId   String       @map("aggregate_id") @db.VarChar(120)
+  eventType     String       @map("event_type") @db.VarChar(80)
+  eventVersion  Int          @default(1) @map("event_version")
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  nextAttemptAt DateTime     @default(now()) @map("next_attempt_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  publishedAt   DateTime?    @map("published_at")
+
+  @@index([status, nextAttemptAt, createdAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_events")
+}
