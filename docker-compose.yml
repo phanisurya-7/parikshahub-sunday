@@ -121,6 +121,42 @@ services:
       application-service:
         condition: service_healthy
 
+  exam-operations-service:
+    build:
+      context: .
+      dockerfile: apps/exam-operations-service/Dockerfile
+    container_name: parikshahub-exam-operations-service
+    restart: unless-stopped
+    expose:
+      - "4002"
+    environment:
+      PORT: 4002
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${EXAM_OPS_DB:-exam_ops_db}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_USE_SSL: "false"
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-parikshahub-uploads}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4002/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   gateway:
     build:
       context: ./apps/gateway

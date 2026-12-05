@@ -25,6 +25,7 @@ Thumbs.db
 
 # Prisma generated files (if generated locally outside node_modules)
 apps/backend/prisma/*.db
+apps/*/generated/
 
 # Coverage & test artifacts
 coverage/
