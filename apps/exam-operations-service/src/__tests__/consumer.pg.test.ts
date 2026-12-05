@@ -17,7 +17,7 @@ describe.runIf(RUN_PG)('ApplicationConfirmed Consumer PostgreSQL & BullMQ Integr
   const examId = crypto.randomUUID();
   const createdEventIds: string[] = [];
   const createdApplicationIds: string[] = [];
-  const createdJobIds: string[] = [];
+  const createdExamIds: string[] = [];
   const queueName = `${QUEUE_NAMES.EXAM_OPS_EVENTS}.test.${ts}`;
 
   beforeAll(async () => {
@@ -45,9 +45,44 @@ describe.runIf(RUN_PG)('ApplicationConfirmed Consumer PostgreSQL & BullMQ Integr
         where: { applicationId: { in: createdApplicationIds } },
       });
     }
+    if (createdExamIds.length > 0) {
+      await prisma.examRef.deleteMany({
+        where: { sourceExamId: { in: createdExamIds } },
+      });
+    }
     await redis.quit().catch(() => {});
     await prisma.$disconnect();
   });
+
+  function buildExamCatalogEvent(overrides?: {
+    examId?: string;
+    examCode?: string;
+    title?: string;
+    status?: 'DRAFT' | 'OPEN' | 'CLOSED' | 'ARCHIVED';
+  }) {
+    const eventId = crypto.randomUUID();
+    const targetExamId = overrides?.examId ?? crypto.randomUUID();
+    createdEventIds.push(eventId);
+    if (!createdExamIds.includes(targetExamId)) {
+      createdExamIds.push(targetExamId);
+    }
+
+    return createEventEnvelope({
+      eventId,
+      correlationId: eventId,
+      eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
+      aggregateId: targetExamId,
+      payload: {
+        examId: targetExamId,
+        examCode: overrides?.examCode ?? `EX-PG-${ts}`,
+        title: overrides?.title ?? 'PG Integration Exam',
+        status: overrides?.status ?? 'OPEN',
+        applicationStartDate: '2026-12-01T00:00:00.000Z',
+        applicationEndDate: '2026-12-31T23:59:59.000Z',
+        applicationFee: '500.00',
+      },
+    });
+  }
 
   function buildEvent() {
     const eventId = crypto.randomUUID();
@@ -144,7 +179,6 @@ describe.runIf(RUN_PG)('ApplicationConfirmed Consumer PostgreSQL & BullMQ Integr
     const eventB = buildEvent();
     const jobAId = `${eventA.eventId}__A`;
     const jobBId = `${eventB.eventId}__B`;
-    createdJobIds.push(jobAId, jobBId);
 
     // Inject a transient failure on the first BullMQ attempt without mutating PrismaClient proxy
     let failedOnce = false;
@@ -207,6 +241,93 @@ describe.runIf(RUN_PG)('ApplicationConfirmed Consumer PostgreSQL & BullMQ Integr
       );
     } finally {
       await worker2.close();
+      await queue.close();
+    }
+  }, 20_000);
+
+  it('synchronizes ExamRef on ExamCatalogUpserted.v1 create/update, handles concurrent duplicates, and retries DB failure via BullMQ', async () => {
+    const sourceExamId = crypto.randomUUID();
+    const createEvent = buildExamCatalogEvent({
+      examId: sourceExamId,
+      examCode: `EX-SYNC-${ts}`,
+      title: 'Initial Exam Title',
+      status: 'DRAFT',
+    });
+
+    // 1. Concurrent duplicate delivery -> 1 processed, 2 duplicates, single ExamRef created
+    const [d1, d2, d3] = await Promise.all([
+      handleExamOpsEvent(createEvent),
+      handleExamOpsEvent(createEvent),
+      handleExamOpsEvent(createEvent),
+    ]);
+    expect([d1.status, d2.status, d3.status].sort()).toEqual(['duplicate', 'duplicate', 'processed']);
+
+    const createdRef = await prisma.examRef.findUnique({ where: { sourceExamId } });
+    expect(createdRef).toMatchObject({
+      sourceExamId,
+      examCode: `EX-SYNC-${ts}`,
+      title: 'Initial Exam Title',
+      status: 'DRAFT',
+    });
+
+    // 2. Updated event -> updates existing ExamRef
+    const updateEvent = buildExamCatalogEvent({
+      examId: sourceExamId,
+      examCode: `EX-SYNC-${ts}`,
+      title: 'Updated Open Exam Title',
+      status: 'OPEN',
+    });
+    const updateRes = await handleExamOpsEvent(updateEvent);
+    expect(updateRes.status).toBe('processed');
+
+    const updatedRef = await prisma.examRef.findUnique({ where: { sourceExamId } });
+    expect(updatedRef).toMatchObject({
+      sourceExamId,
+      title: 'Updated Open Exam Title',
+      status: 'OPEN',
+    });
+
+    // 3. BullMQ transient failure -> retry -> persists ExamRef cleanly
+    const retryExamEvent = buildExamCatalogEvent({
+      examCode: `EX-RETRY-${ts}`,
+      title: 'Retry Sync Exam',
+      status: 'OPEN',
+    });
+
+    const queue = new Queue(queueName, { connection: redisConnectionOptions });
+    let failFirst = true;
+    const worker = createExamOpsEventsWorker({
+      queueName,
+      concurrency: 1,
+      logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      handler: async (data, deps) => {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('Transient exam_refs DB failure');
+        }
+        return handleExamOpsEvent(data, deps);
+      },
+    });
+    await worker.waitUntilReady();
+
+    try {
+      await queue.add(EVENT_TYPES.EXAM_CATALOG_UPSERTED, retryExamEvent, {
+        jobId: `${retryExamEvent.eventId}__retry`,
+        attempts: 3,
+        backoff: { type: 'fixed', delay: 150 },
+      });
+
+      await vi.waitFor(
+        async () => {
+          const row = await prisma.examRef.findUnique({
+            where: { sourceExamId: retryExamEvent.payload.examId },
+          });
+          expect(row?.title).toBe('Retry Sync Exam');
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+    } finally {
+      await worker.close();
       await queue.close();
     }
   }, 20_000);

@@ -29,12 +29,38 @@ function makeValidConfirmedEvent(overrides?: Partial<{ eventId: string; applicat
   });
 }
 
-describe('ApplicationConfirmed consumer (unit)', () => {
+function makeValidExamCatalogEvent(
+  overrides?: Partial<{
+    eventId: string;
+    examId: string;
+    examCode: string;
+    title: string;
+    status: 'DRAFT' | 'OPEN' | 'CLOSED' | 'ARCHIVED';
+  }>
+) {
+  const examId = overrides?.examId ?? crypto.randomUUID();
+  return createEventEnvelope({
+    eventId: overrides?.eventId ?? crypto.randomUUID(),
+    eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
+    aggregateId: examId,
+    payload: {
+      examId,
+      examCode: overrides?.examCode ?? 'CCSE-2026',
+      title: overrides?.title ?? 'Combined Civil Services Exam',
+      status: overrides?.status ?? 'OPEN',
+      applicationStartDate: '2026-12-01T00:00:00.000Z',
+      applicationEndDate: '2026-12-31T23:59:59.000Z',
+      applicationFee: '500.00',
+    },
+  });
+}
+
+describe('Exam Operations Events consumer (unit)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('persists ConfirmedApplicationRef and ProcessedEvent atomically for valid events', async () => {
+  it('persists ConfirmedApplicationRef and ProcessedEvent atomically for ApplicationConfirmed.v1', async () => {
     const processedSet = new Set<string>();
     const savedRefs: any[] = [];
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -65,10 +91,76 @@ describe('ApplicationConfirmed consumer (unit)', () => {
       expect.stringContaining(`correlationId=${event.correlationId}`)
     );
 
-    // Duplicate delivery is safely ignored
     const res2 = await handleExamOpsEvent(event, { logger });
     expect(res2.status).toBe('duplicate');
     expect(savedRefs).toHaveLength(1);
+  });
+
+  it('creates and updates ExamRef atomically on ExamCatalogUpserted.v1 and ignores duplicate eventIds', async () => {
+    const processedSet = new Set<string>();
+    const examRefs = new Map<string, { examCode: string; title: string; status: string }>();
+    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    vi.spyOn(prisma, '$transaction').mockImplementation((async (fn: any) => {
+      const tx = {
+        $queryRaw: vi.fn((_sql: TemplateStringsArray, eventId: string) => {
+          if (processedSet.has(eventId)) {
+            return Promise.resolve([]);
+          }
+          processedSet.add(eventId);
+          return Promise.resolve([{ event_id: eventId }]);
+        }),
+        $executeRaw: vi.fn(
+          (
+            _sql: TemplateStringsArray,
+            _id: string,
+            sourceExamId: string,
+            examCode: string,
+            title: string,
+            status: string
+          ) => {
+            examRefs.set(sourceExamId, { examCode, title, status });
+            return Promise.resolve(1);
+          }
+        ),
+      };
+      return fn(tx);
+    }) as any);
+
+    const examId = crypto.randomUUID();
+    const firstEvent = makeValidExamCatalogEvent({
+      examId,
+      examCode: 'GATE-2026',
+      title: 'GATE Preliminary 2026',
+      status: 'DRAFT',
+    });
+
+    const createRes = await handleExamOpsEvent(firstEvent, { logger });
+    expect(createRes.status).toBe('processed');
+    expect(examRefs.get(examId)).toEqual({
+      examCode: 'GATE-2026',
+      title: 'GATE Preliminary 2026',
+      status: 'DRAFT',
+    });
+
+    // Duplicate delivery of firstEvent is ignored
+    const dupRes = await handleExamOpsEvent(firstEvent, { logger });
+    expect(dupRes.status).toBe('duplicate');
+
+    // Updated ExamCatalogUpserted event with new eventId updates existing ExamRef
+    const updateEvent = makeValidExamCatalogEvent({
+      examId,
+      examCode: 'GATE-2026',
+      title: 'GATE Final 2026',
+      status: 'OPEN',
+    });
+    const updateRes = await handleExamOpsEvent(updateEvent, { logger });
+    expect(updateRes.status).toBe('processed');
+    expect(examRefs.get(examId)).toEqual({
+      examCode: 'GATE-2026',
+      title: 'GATE Final 2026',
+      status: 'OPEN',
+    });
   });
 
   it('rejects malformed payloads and unsupported event versions with UnrecoverableError without touching DB', async () => {
@@ -79,10 +171,10 @@ describe('ApplicationConfirmed consumer (unit)', () => {
       handleExamOpsEvent(
         {
           eventId: crypto.randomUUID(),
-          eventType: EVENT_TYPES.APPLICATION_CONFIRMED,
+          eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
           eventVersion: 2,
           occurredAt: '2026-12-06T00:00:00.000Z',
-          aggregateId: 'app-1',
+          aggregateId: 'exam-1',
           correlationId: 'corr-1',
           payload: {},
         },
@@ -94,12 +186,12 @@ describe('ApplicationConfirmed consumer (unit)', () => {
       handleExamOpsEvent(
         {
           eventId: crypto.randomUUID(),
-          eventType: EVENT_TYPES.APPLICATION_CONFIRMED,
+          eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
           eventVersion: 1,
           occurredAt: '2026-12-06T00:00:00.000Z',
-          aggregateId: 'app-1',
+          aggregateId: 'exam-1',
           correlationId: 'corr-1',
-          payload: { applicationId: '' },
+          payload: { examId: '', status: 'INVALID' },
         },
         { logger }
       )
@@ -113,31 +205,8 @@ describe('ApplicationConfirmed consumer (unit)', () => {
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
     vi.spyOn(prisma, '$transaction').mockRejectedValueOnce(new Error('DB connection reset'));
 
-    const event = makeValidConfirmedEvent();
+    const event = makeValidExamCatalogEvent();
     await expect(handleExamOpsEvent(event, { logger })).rejects.toThrow('DB connection reset');
     expect(EXAM_OPS_EVENTS_CONSUMER_NAME).toBe('exam-operations-service.exam-ops-events');
-  });
-
-  it('acknowledges ExamCatalogUpserted.v1 cleanly without creating allocations', async () => {
-    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const txSpy = vi.spyOn(prisma, '$transaction');
-
-    const examEvent = createEventEnvelope({
-      eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
-      aggregateId: 'exam-1',
-      payload: {
-        examId: 'exam-1',
-        examCode: 'CCSE-2026',
-        title: 'Civil Services Exam',
-        status: 'OPEN',
-        applicationStartDate: '2026-12-01T00:00:00.000Z',
-        applicationEndDate: '2026-12-31T23:59:59.000Z',
-        applicationFee: '500.00',
-      },
-    });
-
-    const outcome = await handleExamOpsEvent(examEvent, { logger });
-    expect(outcome.status).toBe('ignored');
-    expect(txSpy).not.toHaveBeenCalled();
   });
 });

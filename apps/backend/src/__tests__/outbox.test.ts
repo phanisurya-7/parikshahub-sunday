@@ -278,7 +278,9 @@ describe.runIf(RUN_PG)('Outbox PostgreSQL & BullMQ integration tests', () => {
       try {
         const job = await q.getJob(item.jobId);
         if (job) {
-          await job.remove();
+          await job.remove().catch(() => {
+            // Job may already be locked/processed by a running consumer worker
+          });
         }
       } finally {
         await q.close();

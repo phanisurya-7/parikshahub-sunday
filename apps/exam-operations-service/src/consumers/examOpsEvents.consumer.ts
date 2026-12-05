@@ -1,8 +1,11 @@
 import crypto from 'crypto';
 import { UnrecoverableError } from 'bullmq';
+import { Prisma } from '../../generated/prisma';
 import {
   ApplicationConfirmedV1Event,
   EVENT_TYPES,
+  ExamCatalogUpsertedV1Event,
+  ParikshaHubEvent,
   validateDomainEvent,
 } from '../config/contracts';
 import { prisma } from '../config/prisma';
@@ -10,9 +13,22 @@ import { prisma } from '../config/prisma';
 export const EXAM_OPS_EVENTS_CONSUMER_NAME = 'exam-operations-service.exam-ops-events';
 
 export type ExamOpsEventOutcome =
-  | { status: 'processed'; eventId: string; correlationId: string; applicationId: string }
-  | { status: 'duplicate'; eventId: string; correlationId: string; applicationId: string }
-  | { status: 'ignored'; eventId: string; correlationId: string; eventType: string };
+  | {
+      status: 'processed';
+      eventId: string;
+      correlationId: string;
+      eventType: string;
+      applicationId?: string;
+      examId?: string;
+    }
+  | {
+      status: 'duplicate';
+      eventId: string;
+      correlationId: string;
+      eventType: string;
+      applicationId?: string;
+      examId?: string;
+    };
 
 function extractTraceMeta(rawData: unknown): { eventId: string; correlationId: string } {
   if (typeof rawData === 'object' && rawData !== null) {
@@ -28,77 +44,148 @@ function extractTraceMeta(rawData: unknown): { eventId: string; correlationId: s
   return { eventId: 'unknown', correlationId: 'unknown' };
 }
 
-async function processApplicationConfirmed(
-  event: ApplicationConfirmedV1Event,
+/**
+ * Atomically claims (eventId, consumerName) in processed_events and applies the
+ * consumer-specific projection write inside the same PostgreSQL transaction.
+ */
+async function runIdempotentProjection(
+  event: ParikshaHubEvent,
+  contextMeta: { label: string; extra: Partial<Pick<ExamOpsEventOutcome, 'applicationId' | 'examId'>> },
+  applyWrite: (tx: Prisma.TransactionClient) => Promise<void>,
   logger: Pick<Console, 'log' | 'warn' | 'error'>
 ): Promise<ExamOpsEventOutcome> {
-  const { eventId, correlationId, payload } = event;
+  const { eventId, correlationId, eventType } = event;
 
-  const outcome = await prisma.$transaction(async (tx) => {
-    // Atomic idempotency check inside the same transaction using composite PK (event_id, consumer_name)
-    const claimed = await tx.$queryRaw<Array<{ event_id: string }>>`
+  const claimed = await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ event_id: string }>>`
       INSERT INTO "processed_events" ("event_id", "consumer_name")
       VALUES (${eventId}::uuid, ${EXAM_OPS_EVENTS_CONSUMER_NAME})
       ON CONFLICT ("event_id", "consumer_name") DO NOTHING
       RETURNING "event_id"
     `;
 
-    if (claimed.length === 0) {
-      return { status: 'duplicate' as const };
+    if (rows.length === 0) {
+      return false;
     }
 
-    await tx.$executeRaw`
-      INSERT INTO "confirmed_application_refs" (
-        "id",
-        "application_id",
-        "application_number",
-        "candidate_id",
-        "candidate_full_name",
-        "exam_id",
-        "source_event_id",
-        "confirmed_at",
-        "created_at",
-        "updated_at"
-      )
-      VALUES (
-        ${crypto.randomUUID()}::uuid,
-        ${payload.applicationId}::uuid,
-        ${payload.applicationNumber},
-        ${payload.candidateId}::uuid,
-        ${payload.candidateSnapshot.fullName},
-        ${payload.examId}::uuid,
-        ${eventId}::uuid,
-        ${new Date(payload.confirmedAt)},
-        NOW(),
-        NOW()
-      )
-      ON CONFLICT ("application_id") DO NOTHING
-    `;
-
-    return { status: 'processed' as const };
+    await applyWrite(tx);
+    return true;
   });
 
-  if (outcome.status === 'duplicate') {
+  if (!claimed) {
     logger.log(
-      `[exam-ops-consumer] Duplicate event ignored eventId=${eventId} correlationId=${correlationId} applicationId=${payload.applicationId}`
+      `[exam-ops-consumer] Duplicate event ignored eventType=${eventType} eventId=${eventId} correlationId=${correlationId} ${contextMeta.label}`
     );
     return {
       status: 'duplicate',
       eventId,
       correlationId,
-      applicationId: payload.applicationId,
+      eventType,
+      ...contextMeta.extra,
     };
   }
 
   logger.log(
-    `[exam-ops-consumer] Recorded ConfirmedApplicationRef eventId=${eventId} correlationId=${correlationId} applicationId=${payload.applicationId} examId=${payload.examId}`
+    `[exam-ops-consumer] Processed eventType=${eventType} eventId=${eventId} correlationId=${correlationId} ${contextMeta.label}`
   );
   return {
     status: 'processed',
     eventId,
     correlationId,
-    applicationId: payload.applicationId,
+    eventType,
+    ...contextMeta.extra,
   };
+}
+
+async function processApplicationConfirmed(
+  event: ApplicationConfirmedV1Event,
+  logger: Pick<Console, 'log' | 'warn' | 'error'>
+): Promise<ExamOpsEventOutcome> {
+  const { eventId, payload } = event;
+
+  return runIdempotentProjection(
+    event,
+    {
+      label: `applicationId=${payload.applicationId} examId=${payload.examId}`,
+      extra: { applicationId: payload.applicationId, examId: payload.examId },
+    },
+    async (tx) => {
+      await tx.$executeRaw`
+        INSERT INTO "confirmed_application_refs" (
+          "id",
+          "application_id",
+          "application_number",
+          "candidate_id",
+          "candidate_full_name",
+          "exam_id",
+          "source_event_id",
+          "confirmed_at",
+          "created_at",
+          "updated_at"
+        )
+        VALUES (
+          ${crypto.randomUUID()}::uuid,
+          ${payload.applicationId}::uuid,
+          ${payload.applicationNumber},
+          ${payload.candidateId}::uuid,
+          ${payload.candidateSnapshot.fullName},
+          ${payload.examId}::uuid,
+          ${eventId}::uuid,
+          ${new Date(payload.confirmedAt)},
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT ("application_id") DO NOTHING
+      `;
+    },
+    logger
+  );
+}
+
+async function processExamCatalogUpserted(
+  event: ExamCatalogUpsertedV1Event,
+  logger: Pick<Console, 'log' | 'warn' | 'error'>
+): Promise<ExamOpsEventOutcome> {
+  const { payload } = event;
+
+  return runIdempotentProjection(
+    event,
+    {
+      label: `examId=${payload.examId} examCode=${payload.examCode} status=${payload.status}`,
+      extra: { examId: payload.examId },
+    },
+    async (tx) => {
+      // Note: ExamCatalogUpserted.v1 has no source aggregate version/sequence number,
+      // so distinct events apply in BullMQ arrival order while duplicate eventIds are
+      // deduplicated atomically via processed_events.
+      await tx.$executeRaw`
+        INSERT INTO "exam_refs" (
+          "id",
+          "source_exam_id",
+          "exam_code",
+          "title",
+          "status",
+          "created_at",
+          "updated_at"
+        )
+        VALUES (
+          ${crypto.randomUUID()}::uuid,
+          ${payload.examId}::uuid,
+          ${payload.examCode},
+          ${payload.title},
+          ${payload.status}::"ExamRefStatus",
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT ("source_exam_id") DO UPDATE SET
+          "exam_code" = EXCLUDED."exam_code",
+          "title" = EXCLUDED."title",
+          "status" = EXCLUDED."status",
+          "updated_at" = NOW()
+      `;
+    },
+    logger
+  );
 }
 
 /**
@@ -130,15 +217,7 @@ export async function handleExamOpsEvent(
   }
 
   if (event.eventType === EVENT_TYPES.EXAM_CATALOG_UPSERTED) {
-    logger.log(
-      `[exam-ops-consumer] Ignoring ExamCatalogUpserted.v1 in H4.3 Part 1 eventId=${event.eventId} correlationId=${event.correlationId} examId=${event.payload.examId}`
-    );
-    return {
-      status: 'ignored',
-      eventId: event.eventId,
-      correlationId: event.correlationId,
-      eventType: event.eventType,
-    };
+    return processExamCatalogUpserted(event, logger);
   }
 
   logger.warn(
