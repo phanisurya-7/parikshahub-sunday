@@ -21,6 +21,6 @@ COPY apps/backend/tsconfig.json ./apps/backend/tsconfig.json
 COPY apps/backend/src ./apps/backend/src
 RUN npm run build --workspace=apps/backend
 
-EXPOSE 4000
+EXPOSE 4001
 
 CMD ["npm", "run", "start", "--workspace=apps/backend"]
