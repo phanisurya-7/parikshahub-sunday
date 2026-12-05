@@ -29,6 +29,13 @@ enum AdmitCardStatus {
   REVOKED
 }
 
+enum AdmitCardJobStatus {
+  QUEUED
+  PROCESSING
+  ISSUED
+  FAILED
+}
+
 enum OutboxStatus {
   PENDING
   PUBLISHED
@@ -130,6 +137,32 @@ model AdmitCard {
   @@index([candidateId])
   @@index([examId, status])
   @@map("admit_cards")
+}
+
+model AdmitCardJob {
+  id             String             @id @default(uuid()) @db.Uuid
+  allocationId   String             @map("allocation_id") @db.Uuid
+  applicationId  String             @map("application_id") @db.Uuid
+  candidateId    String             @map("candidate_id") @db.Uuid
+  examId         String             @map("exam_id") @db.Uuid
+  targetVersion  Int                @map("target_version")
+  priority       Int                @default(10)
+  isRegeneration Boolean            @default(false) @map("is_regeneration")
+  bullmqJobId    String             @unique @map("bullmq_job_id") @db.VarChar(180)
+  correlationId  String             @map("correlation_id") @db.Uuid
+  reason         String?            @db.VarChar(300)
+  status         AdmitCardJobStatus @default(QUEUED)
+  attempts       Int                @default(0)
+  lastError      String?            @map("last_error") @db.VarChar(500)
+  admitCardId    String?            @map("admit_card_id") @db.Uuid
+  queuedAt       DateTime           @default(now()) @map("queued_at")
+  startedAt      DateTime?          @map("started_at")
+  completedAt    DateTime?          @map("completed_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  @@index([examId, status])
+  @@index([applicationId, queuedAt(sort: Desc)])
+  @@map("admit_card_jobs")
 }
 
 model ProcessedEvent {

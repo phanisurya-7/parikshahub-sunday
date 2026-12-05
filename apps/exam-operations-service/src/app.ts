@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import { env } from './config/env';
+import { admitCardRouter } from './routes/admitCard.routes';
 import { allocationRouter } from './routes/allocation.routes';
 import { centreRouter } from './routes/centre.routes';
 import { healthRouter } from './routes/health.routes';
@@ -28,6 +29,7 @@ app.get('/', (_req: Request, res: Response) => {
 app.use('/api', healthRouter);
 app.use('/api/ops/centres', centreRouter);
 app.use('/api/ops/allocations', allocationRouter);
+app.use('/api/ops/admit-cards', admitCardRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: 'API route not found' });

@@ -1,8 +1,42 @@
 import crypto from 'crypto';
 import { NextFunction, Request, Response } from 'express';
-import { getAdminApiKey } from '../config/env';
+import jwt, { JwtPayload } from 'jsonwebtoken';
+import { getAdminApiKey, getJwtSecret } from '../config/env';
 
 const AUTH_COOKIE_NAME = 'parikshahub_token';
+
+declare global {
+  namespace Express {
+    interface Request {
+      candidateId?: string;
+    }
+  }
+}
+
+/**
+ * Verifies the candidate's HttpOnly JWT session cookie issued by Application Service.
+ */
+export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const token = req.cookies?.[AUTH_COOKIE_NAME];
+
+  if (typeof token !== 'string' || token.trim().length === 0) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  try {
+    const decoded = jwt.verify(token, getJwtSecret()) as JwtPayload;
+    if (!decoded || typeof decoded.sub !== 'string' || decoded.sub.length === 0) {
+      res.status(401).json({ error: 'Invalid authentication token' });
+      return;
+    }
+
+    req.candidateId = decoded.sub;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired authentication token' });
+  }
+}
 
 /**
  * Protects admin-only Exam Operations endpoints using a timing-safe comparison

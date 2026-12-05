@@ -28,6 +28,17 @@ export function getAdminApiKey(): string | null {
   return key && key.length > 0 ? key : null;
 }
 
+/**
+ * Reads JWT_SECRET at runtime without any hardcoded fallback secret.
+ */
+export function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is not configured');
+  }
+  return secret;
+}
+
 export const env = {
   port: Number(process.env.PORT ?? 4002),
   nodeEnv: process.env.NODE_ENV ?? 'development',

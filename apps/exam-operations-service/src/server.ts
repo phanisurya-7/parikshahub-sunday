@@ -1,7 +1,15 @@
 import { app } from './app';
-import { env } from './config/env';
+import { env, formatError } from './config/env';
+import { ensureBucketExists } from './config/minio';
 
-function startServer() {
+async function startServer() {
+  try {
+    await ensureBucketExists();
+    console.log(`[minio] Bucket "${env.minioBucket}" is ready.`);
+  } catch (error) {
+    console.warn(`[minio] Bucket initialization skipped (${formatError(error)}).`);
+  }
+
   app.listen(env.port, () => {
     console.log(
       `[exam-operations-service] Listening internally on http://localhost:${env.port}`
@@ -12,4 +20,4 @@ function startServer() {
   });
 }
 
-startServer();
+void startServer();

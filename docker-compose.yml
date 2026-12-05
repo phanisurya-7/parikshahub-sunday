@@ -11,6 +11,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-parikshahub} -d ${POSTGRES_DB:-parikshahub}"]
       interval: 5s
@@ -134,6 +135,7 @@ services:
       PORT: 4002
       NODE_ENV: ${NODE_ENV:-development}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
       DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${EXAM_OPS_DB:-exam_ops_db}?schema=public
       REDIS_HOST: redis
@@ -188,6 +190,48 @@ services:
           "node",
           "-e",
           "const net=require('net'); Promise.all([new Promise((res,rej)=>{const s=net.connect(5432,'postgres',()=>{s.end();res();});s.on('error',rej);}),new Promise((res,rej)=>{const s=net.connect(6379,'redis',()=>{s.end();res();});s.on('error',rej);})]).then(()=>process.exit(0)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  exam-operations-admit-card-worker:
+    image: parikshahub-exam-operations:latest
+    build:
+      context: .
+      dockerfile: apps/exam-operations-service/Dockerfile
+    container_name: parikshahub-exam-operations-admit-card-worker
+    restart: unless-stopped
+    command: ["npm", "run", "admit-card:worker", "--workspace=apps/exam-operations-service"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${EXAM_OPS_DB:-exam_ops_db}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_USE_SSL: "false"
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-parikshahub-uploads}
+      ADMIT_CARD_CONCURRENCY: ${ADMIT_CARD_CONCURRENCY:-4}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      exam-operations-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const net=require('net'); Promise.all([new Promise((res,rej)=>{const s=net.connect(5432,'postgres',()=>{s.end();res();});s.on('error',rej);}),new Promise((res,rej)=>{const s=net.connect(6379,'redis',()=>{s.end();res();});s.on('error',rej);}),new Promise((res,rej)=>{const s=net.connect(9000,'minio',()=>{s.end();res();});s.on('error',rej);})]).then(()=>process.exit(0)).catch(()=>process.exit(1))",
         ]
       interval: 15s
       timeout: 5s

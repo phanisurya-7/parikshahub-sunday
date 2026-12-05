@@ -23,4 +23,4 @@ RUN npm run build --workspace=apps/exam-operations-service
 
 EXPOSE 4002
 
-CMD ["npm", "run", "start", "--workspace=apps/exam-operations-service"]
+CMD ["sh", "-c", "npx prisma migrate deploy --schema=./apps/exam-operations-service/prisma/schema.prisma && npm run start --workspace=apps/exam-operations-service"]
