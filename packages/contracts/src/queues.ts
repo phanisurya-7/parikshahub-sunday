@@ -7,6 +7,7 @@ export const QUEUE_NAMES = {
   ADMIT_CARD_JOBS: 'admit-card.jobs',
   SCORING_JOBS: 'scoring.jobs',
   APPLICATION_NOTIFICATIONS: 'application.notifications',
+  APPLICATION_NOTIFICATIONS_DLQ: 'application.notifications.dlq',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];

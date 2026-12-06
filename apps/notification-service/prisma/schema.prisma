@@ -1,0 +1,124 @@
+// Notification Service Database Schema (notification_db)
+// Owns deduplicated notification records, simulated SMS/Email delivery attempts,
+// automatic channel fallbacks, dead-letter records, aggregate ordering guard,
+// and idempotent ProcessedEvent inbox records.
+
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../generated/prisma"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum NotificationChannel {
+  SMS
+  EMAIL
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  DEAD_LETTER
+}
+
+enum DeliveryOutcome {
+  SUCCESS
+  FAILED
+}
+
+model NotificationRecord {
+  id                  String               @id @default(uuid()) @db.Uuid
+  logicalKey          String               @map("logical_key") @db.VarChar(220)
+  dedupKey            String               @unique @map("dedup_key") @db.VarChar(260)
+  eventId             String               @map("event_id") @db.Uuid
+  eventType           String               @map("event_type") @db.VarChar(80)
+  eventVersion        Int                  @map("event_version")
+  correlationId       String               @map("correlation_id") @db.Uuid
+  aggregateId         String               @map("aggregate_id") @db.VarChar(120)
+  aggregateSequence   Int?                 @map("aggregate_sequence")
+  recipientType       String               @map("recipient_type") @db.VarChar(40)
+  recipientId         String               @map("recipient_id") @db.VarChar(120)
+  recipientAddress    String               @map("recipient_address") @db.VarChar(255)
+  channel             NotificationChannel
+  template            String               @db.VarChar(80)
+  subject             String               @db.VarChar(250)
+  body                String               @db.VarChar(4000)
+  payload             Json
+  status              NotificationStatus   @default(PENDING)
+  attempts            Int                  @default(0)
+  maxAttempts         Int                  @default(3) @map("max_attempts")
+  lastError           String?              @map("last_error") @db.VarChar(500)
+  fallbackFromChannel NotificationChannel? @map("fallback_from_channel")
+  fallbackTriggered   Boolean              @default(false) @map("fallback_triggered")
+  sentAt              DateTime?            @map("sent_at")
+  deadLetteredAt      DateTime?            @map("dead_lettered_at")
+  nextAttemptAt       DateTime?            @map("next_attempt_at")
+  createdAt           DateTime             @default(now()) @map("created_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  deliveryAttempts NotificationDeliveryAttempt[]
+  deadLetter       NotificationDeadLetter?
+
+  @@index([recipientId, createdAt(sort: Desc)])
+  @@index([eventId])
+  @@index([eventType, status])
+  @@index([status, nextAttemptAt])
+  @@map("notifications")
+}
+
+model NotificationDeliveryAttempt {
+  id             String              @id @default(uuid()) @db.Uuid
+  notificationId String              @map("notification_id") @db.Uuid
+  attemptNumber  Int                 @map("attempt_number")
+  channel        NotificationChannel
+  provider       String              @db.VarChar(80)
+  outcome        DeliveryOutcome
+  errorMessage   String?             @map("error_message") @db.VarChar(500)
+  createdAt      DateTime            @default(now()) @map("created_at")
+
+  notification NotificationRecord @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([notificationId, attemptNumber])
+  @@map("notification_delivery_attempts")
+}
+
+model NotificationDeadLetter {
+  id             String    @id @default(uuid()) @db.Uuid
+  notificationId String    @unique @map("notification_id") @db.Uuid
+  reason         String    @db.VarChar(500)
+  attempts       Int
+  payload        Json
+  resolvedBy     String?   @map("resolved_by") @db.VarChar(120)
+  resolvedAt     DateTime? @map("resolved_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  notification NotificationRecord @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([resolvedAt])
+  @@map("notification_dead_letters")
+}
+
+model AggregateSequenceState {
+  eventType    String   @map("event_type") @db.VarChar(80)
+  aggregateId  String   @map("aggregate_id") @db.VarChar(120)
+  lastSequence Int      @map("last_sequence")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@id([eventType, aggregateId])
+  @@map("aggregate_sequence_states")
+}
+
+model ProcessedEvent {
+  eventId      String   @map("event_id") @db.Uuid
+  consumerName String   @map("consumer_name") @db.VarChar(100)
+  processedAt  DateTime @default(now()) @map("processed_at")
+
+  @@id([eventId, consumerName])
+  @@index([processedAt])
+  @@map("processed_events")
+}

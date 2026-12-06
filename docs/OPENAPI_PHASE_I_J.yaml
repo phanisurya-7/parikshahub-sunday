@@ -1,0 +1,195 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub Phase I & J API (Result Publication & Notifications)
+  version: 1.0.0
+  description: APIs exposed through API Gateway (:4000) for result publication, merit lists, controlled corrections, projection rebuilds, and simulated notification/DLQ operations.
+servers:
+  - url: http://localhost:4000
+    description: API Gateway
+components:
+  securitySchemes:
+    AdminApiKey:
+      type: apiKey
+      in: header
+      name: x-admin-api-key
+    CandidateCookieAuth:
+      type: apiKey
+      in: cookie
+      name: parikshahub_token
+paths:
+  /api/results/publications/configure:
+    post:
+      summary: Configure release time, scoring/normalization versions, and tie-breaking for an exam
+      security:
+        - AdminApiKey: []
+      responses:
+        '200':
+          description: Publication configuration saved
+  /api/results/publications/{examId}/eligibility:
+    get:
+      summary: Check whether all 5 publication eligibility gates pass
+      security:
+        - AdminApiKey: []
+      parameters:
+        - name: examId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Eligibility report
+  /api/results/publications/publish:
+    post:
+      summary: Atomically publish exam results and merit list (idempotent & concurrency-safe)
+      security:
+        - AdminApiKey: []
+      responses:
+        '201':
+          description: Published cleanly
+        '200':
+          description: Already published (idempotent)
+        '409':
+          description: Blocked by eligibility check
+  /api/results/publications/{examId}/correct:
+    post:
+      summary: Publish controlled result correction creating a new version and preserving history
+      security:
+        - AdminApiKey: []
+      parameters:
+        - name: examId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '201':
+          description: Correction published & notifications enqueued
+  /api/results/publications/{examId}/history:
+    get:
+      summary: List all historical ResultPublication snapshots and audit logs
+      security:
+        - AdminApiKey: []
+      parameters:
+        - name: examId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Publication history
+  /api/results/admin/projections/rebuild:
+    post:
+      summary: Rebuild PublishedResultReadModel cleanly from durable snapshots without re-notifying
+      security:
+        - AdminApiKey: []
+      responses:
+        '200':
+          description: Rebuild summary
+  /api/results/merit-list/{examId}:
+    get:
+      summary: Retrieve active published merit list with pagination (independent of scoring worker)
+      parameters:
+        - name: examId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: Paginated merit list
+  /api/results/published/my:
+    get:
+      summary: List active published results for the authenticated candidate
+      security:
+        - CandidateCookieAuth: []
+      responses:
+        '200':
+          description: Candidate published results
+  /api/results/published/{applicationId}:
+    get:
+      summary: Retrieve traceable published result for an owned application
+      security:
+        - CandidateCookieAuth: []
+      parameters:
+        - name: applicationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Traceable published result
+  /api/notifications/my:
+    get:
+      summary: List simulated notifications & delivery attempts for the logged-in candidate
+      security:
+        - CandidateCookieAuth: []
+      responses:
+        '200':
+          description: Candidate notifications
+  /api/notifications/admin:
+    get:
+      summary: Inspect all candidate and department notifications
+      security:
+        - AdminApiKey: []
+      parameters:
+        - name: recipientType
+          in: query
+          schema:
+            type: string
+            enum: [CANDIDATE, DEPARTMENT]
+        - name: channel
+          in: query
+          schema:
+            type: string
+            enum: [SMS, EMAIL]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, SENT, FAILED, DEAD_LETTER]
+      responses:
+        '200':
+          description: Notification records
+  /api/notifications/admin/dead-letters:
+    get:
+      summary: List dead-lettered notifications for operator inspection
+      security:
+        - AdminApiKey: []
+      responses:
+        '200':
+          description: Dead-letter entries
+  /api/notifications/admin/dead-letters/{id}/retry:
+    post:
+      summary: Safely retry a dead-lettered notification without re-sending already SENT channels
+      security:
+        - AdminApiKey: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Dead-letter retry executed
+        '409':
+          description: Already SENT

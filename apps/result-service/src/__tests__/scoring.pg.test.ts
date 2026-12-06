@@ -37,6 +37,7 @@ describe.runIf(RUN_PG)('Scoring, Key Traceability & Rescoring PG Integration Tes
   beforeAll(async () => {
     vi.stubEnv('ADMIN_API_KEY', adminKey);
     vi.stubEnv('JWT_SECRET', jwtSecret);
+    vi.stubEnv('SCORING_QUEUE_NAME', queueName);
 
     testQueue = new Queue(queueName, { connection: redisConnectionOptions });
 

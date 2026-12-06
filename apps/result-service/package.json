@@ -13,7 +13,7 @@
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate",
     "test": "vitest run",
-    "test:pg": "vitest run src/__tests__/scoring.pg.test.ts src/__tests__/objection.pg.test.ts src/__tests__/resilience.pg.test.ts"
+    "test:pg": "vitest run src/__tests__/scoring.pg.test.ts src/__tests__/objection.pg.test.ts src/__tests__/resilience.pg.test.ts src/__tests__/publication.pg.test.ts"
   },
   "dependencies": {
     "@parikshahub/contracts": "0.1.0",

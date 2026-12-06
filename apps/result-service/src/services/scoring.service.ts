@@ -249,7 +249,7 @@ export async function enqueueScoringJobsForExam(params: {
   let ownQueue: Queue | null = null;
   const targetQueue: ScoringQueueLike =
     params.queue ??
-    (ownQueue = new Queue(QUEUE_NAMES.SCORING_JOBS, {
+    (ownQueue = new Queue(process.env.SCORING_QUEUE_NAME ?? QUEUE_NAMES.SCORING_JOBS, {
       connection: redisConnectionOptions,
     }));
 
@@ -417,14 +417,31 @@ export async function processScoringJob(
     return { status: 'duplicate_skipped', candidateScoreId: existingScore.id };
   }
 
-  await prisma.scoringJob.update({
-    where: { id: jobRecord.id },
+  const claimed = await prisma.scoringJob.updateMany({
+    where: {
+      id: jobRecord.id,
+      status: { notIn: [ScoringJobStatus.COMPLETED, ScoringJobStatus.MANUAL_REVIEW_REQUIRED] },
+    },
     data: {
       status: ScoringJobStatus.RUNNING,
       attempts: { increment: 1 },
       startedAt: jobRecord.startedAt ?? new Date(),
     },
   });
+
+  if (claimed.count === 0) {
+    const doneScore = await prisma.candidateScore.findUnique({
+      where: {
+        applicationId_answerKeyVersionId_scoringVersion: {
+          applicationId: payload.applicationId,
+          answerKeyVersionId: payload.answerKeyVersionId,
+          scoringVersion: payload.scoringVersion,
+        },
+      },
+      select: { id: true },
+    });
+    return { status: 'duplicate_skipped', candidateScoreId: doneScore?.id ?? jobRecord.candidateScoreId };
+  }
 
   try {
     const [sheetRef, keyVersion, appRef] = await Promise.all([
@@ -576,10 +593,33 @@ export async function processScoringJob(
       candidateScoreId: committed.scoreRow.id,
     };
   } catch (err) {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: string }).code === 'P2002'
+    ) {
+      const winner = await prisma.candidateScore.findUnique({
+        where: {
+          applicationId_answerKeyVersionId_scoringVersion: {
+            applicationId: payload.applicationId,
+            answerKeyVersionId: payload.answerKeyVersionId,
+            scoringVersion: payload.scoringVersion,
+          },
+        },
+      });
+      if (winner) {
+        return { status: 'duplicate_skipped', candidateScoreId: winner.id };
+      }
+    }
+
     const errMsg = err instanceof Error ? err.message : String(err);
     await prisma.scoringJob
-      .update({
-        where: { id: jobRecord.id },
+      .updateMany({
+        where: {
+          id: jobRecord.id,
+          status: { notIn: [ScoringJobStatus.COMPLETED, ScoringJobStatus.MANUAL_REVIEW_REQUIRED] },
+        },
         data: {
           status:
             err instanceof UnrecoverableError ? ScoringJobStatus.FAILED : ScoringJobStatus.QUEUED,

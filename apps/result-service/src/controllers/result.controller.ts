@@ -16,6 +16,17 @@ import {
   submitObjection,
 } from '../services/objection.service';
 import {
+  configureResultPublication,
+  correctPublishedResult,
+  getPublicationEligibilityStatus,
+  getPublicationHistory,
+  getPublishedMeritList,
+  getPublishedResultForCandidate,
+  listMyPublishedResults,
+  publishExamResults,
+  rebuildPublishedResultReadModel,
+} from '../services/publication.service';
+import {
   getCandidateScoreHistory,
   listAdminScores,
   listMyScores,
@@ -24,13 +35,19 @@ import {
 } from '../services/scoring.service';
 import {
   applicationIdParamSchema,
+  configurePublicationSchema,
+  correctPublicationSchema,
   createAnswerKeySchema,
   createObjectionSchema,
+  examIdParamSchema,
   listAnswerKeysQuerySchema,
   listObjectionsQuerySchema,
   listScoresAdminQuerySchema,
   listScoringJobsQuerySchema,
+  meritListQuerySchema,
   payObjectionSchema,
+  publishResultsSchema,
+  rebuildProjectionsSchema,
   rescoreExamSchema,
   reviewObjectionSchema,
   reviseAnswerKeySchema,
@@ -363,5 +380,192 @@ export async function listAdminObjectionsController(req: Request, res: Response)
     res.status(200).json({ objections });
   } catch (error) {
     handleError(res, error, 'Error listing objections for admin');
+  }
+}
+
+export async function configurePublicationController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const parsed = configurePublicationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    sendValidationError(res, parsed.error.flatten());
+    return;
+  }
+
+  try {
+    const config = await configureResultPublication(parsed.data);
+    res.status(200).json({ message: 'Publication configuration saved', config });
+  } catch (error) {
+    handleError(res, error, 'Error configuring result publication');
+  }
+}
+
+export async function getPublicationEligibilityController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const params = examIdParamSchema.safeParse(req.params);
+  if (!params.success) {
+    sendValidationError(res, params.error.flatten());
+    return;
+  }
+
+  try {
+    const eligibility = await getPublicationEligibilityStatus(params.data.examId);
+    res.status(200).json({ eligibility });
+  } catch (error) {
+    handleError(res, error, 'Error checking publication eligibility');
+  }
+}
+
+export async function publishResultsController(req: Request, res: Response): Promise<void> {
+  const parsed = publishResultsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    sendValidationError(res, parsed.error.flatten());
+    return;
+  }
+
+  try {
+    const actorId =
+      typeof req.headers['x-admin-actor'] === 'string' && req.headers['x-admin-actor'].trim()
+        ? req.headers['x-admin-actor'].trim()
+        : 'admin';
+    const result = await publishExamResults(actorId, parsed.data);
+    res.status(result.idempotent ? 200 : 201).json({
+      message: result.idempotent
+        ? 'Exam results already published for this configuration'
+        : 'Exam results published atomically',
+      ...result,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error publishing exam results');
+  }
+}
+
+export async function correctPublishedResultController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const params = examIdParamSchema.safeParse(req.params);
+  if (!params.success) {
+    sendValidationError(res, params.error.flatten());
+    return;
+  }
+
+  const body = correctPublicationSchema.safeParse(req.body);
+  if (!body.success) {
+    sendValidationError(res, body.error.flatten());
+    return;
+  }
+
+  try {
+    const actorId =
+      typeof req.headers['x-admin-actor'] === 'string' && req.headers['x-admin-actor'].trim()
+        ? req.headers['x-admin-actor'].trim()
+        : 'admin';
+    const result = await correctPublishedResult(actorId, params.data.examId, body.data);
+    res.status(result.idempotent ? 200 : 201).json({
+      message: result.idempotent
+        ? 'Correction publication already recorded'
+        : 'Controlled result correction published',
+      ...result,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error correcting published results');
+  }
+}
+
+export async function getPublicationHistoryController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const params = examIdParamSchema.safeParse(req.params);
+  if (!params.success) {
+    sendValidationError(res, params.error.flatten());
+    return;
+  }
+
+  try {
+    const history = await getPublicationHistory(params.data.examId);
+    res.status(200).json(history);
+  } catch (error) {
+    handleError(res, error, 'Error fetching publication history');
+  }
+}
+
+export async function rebuildProjectionsController(req: Request, res: Response): Promise<void> {
+  const parsed = rebuildProjectionsSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    sendValidationError(res, parsed.error.flatten());
+    return;
+  }
+
+  try {
+    const actorId =
+      typeof req.headers['x-admin-actor'] === 'string' && req.headers['x-admin-actor'].trim()
+        ? req.headers['x-admin-actor'].trim()
+        : 'admin';
+    const summary = await rebuildPublishedResultReadModel(actorId, parsed.data.examId);
+    res.status(200).json({
+      message: 'Published result read model rebuilt cleanly from durable snapshots',
+      ...summary,
+    });
+  } catch (error) {
+    handleError(res, error, 'Error rebuilding published result projections');
+  }
+}
+
+export async function getPublishedMeritListController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const params = examIdParamSchema.safeParse(req.params);
+  if (!params.success) {
+    sendValidationError(res, params.error.flatten());
+    return;
+  }
+
+  const query = meritListQuerySchema.safeParse(req.query);
+  if (!query.success) {
+    sendValidationError(res, query.error.flatten());
+    return;
+  }
+
+  try {
+    const data = await getPublishedMeritList(params.data.examId, query.data);
+    res.status(200).json(data);
+  } catch (error) {
+    handleError(res, error, 'Error fetching published merit list');
+  }
+}
+
+export async function getMyPublishedResultsController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  try {
+    const results = await listMyPublishedResults(req.candidateId!);
+    res.status(200).json({ results });
+  } catch (error) {
+    handleError(res, error, 'Error listing candidate published results');
+  }
+}
+
+export async function getPublishedResultByAppController(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const params = applicationIdParamSchema.safeParse(req.params);
+  if (!params.success) {
+    sendValidationError(res, params.error.flatten());
+    return;
+  }
+
+  try {
+    const result = await getPublishedResultForCandidate(req.candidateId!, params.data.applicationId);
+    res.status(200).json({ result });
+  } catch (error) {
+    handleError(res, error, 'Error fetching candidate published result');
   }
 }

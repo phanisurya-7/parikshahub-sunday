@@ -6,10 +6,11 @@ import {
   AllocationStatus,
   Prisma,
 } from '../../generated/prisma';
-import { QUEUE_NAMES } from '../config/contracts';
-import { defaultObjectStorage, ObjectStorageAdapter } from '../config/minio';
+import { createEventEnvelope, EVENT_TYPES, QUEUE_NAMES } from '../config/contracts';
+import { defaultObjectStorage, MINIO_BUCKET, ObjectStorageAdapter } from '../config/minio';
 import { prisma } from '../config/prisma';
 import { redisConnectionOptions } from '../config/redis';
+import { enqueueOutboxEvent } from '../outbox/writer';
 import { computeSha256Hex, renderAdmitCardPdf } from './pdf';
 
 export const BULK_ADMIT_CARD_PRIORITY = 10;
@@ -559,6 +560,38 @@ export async function processAdmitCardJob(
           completedAt: now,
           lastError: null,
         },
+      });
+
+      const admitCardEvent = createEventEnvelope({
+        eventType: EVENT_TYPES.ADMIT_CARD_ISSUED,
+        aggregateId: createdCard.id,
+        aggregateSequence: createdCard.version,
+        correlationId: payload.correlationId,
+        occurredAt: now.toISOString(),
+        payload: {
+          admitCardId: createdCard.id,
+          examId: payload.examId,
+          applicationId: payload.applicationId,
+          candidateId: allocation.candidateId,
+          centreId: allocation.centreId,
+          rollNumber: allocation.rollNumber,
+          s3Bucket: MINIO_BUCKET,
+          s3Key: objectKey,
+          checksumSha256,
+          issuedAt: now.toISOString(),
+          admitCardVersion: createdCard.version,
+          isRegeneration: payload.isRegeneration,
+          candidateName: confirmedRef.candidateFullName,
+          ...(confirmedRef.candidateEmail ? { candidateEmail: confirmedRef.candidateEmail } : {}),
+          ...(confirmedRef.candidatePhone ? { candidatePhone: confirmedRef.candidatePhone } : {}),
+          examCode: examRef.examCode,
+          examTitle: examRef.title,
+        },
+      });
+
+      await enqueueOutboxEvent(tx, {
+        aggregateType: 'AdmitCard',
+        event: admitCardEvent,
       });
 
       return { status: 'issued' as const, admitCard: createdCard };

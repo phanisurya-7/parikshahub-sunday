@@ -6,7 +6,10 @@ import {
   createEventEnvelope,
   EVENT_QUEUE_ROUTES,
   EVENT_TYPES,
+  normalizeResultPublishedEvent,
   QUEUE_NAMES,
+  ResultPublishedV1Event,
+  ResultPublishedV2Event,
   validateDomainEvent,
 } from '../index';
 
@@ -160,4 +163,57 @@ test('rejects invalid envelope version or missing payload fields', () => {
   if (!invalid.valid) {
     assert.ok(invalid.errors.length >= 3);
   }
+});
+
+test('supports ResultPublished.v2 alongside backward-compatible v1 normalization and aggregateSequence', () => {
+  const now = '2026-12-06T10:00:00.000Z';
+  const v1Event = createEventEnvelope({
+    eventType: EVENT_TYPES.RESULT_PUBLISHED,
+    aggregateId: 'exam-1',
+    payload: {
+      publicationId: 'pub-1',
+      examId: 'exam-1',
+      answerKeyVersionId: 'ak-1',
+      meritListVersion: 1,
+      totalCandidates: 10,
+      normalised: false,
+      publishedAt: now,
+    },
+  }) as ResultPublishedV1Event;
+
+  const v2Event = createEventEnvelope({
+    eventType: EVENT_TYPES.RESULT_PUBLISHED,
+    eventVersion: 2,
+    aggregateId: 'exam-1',
+    aggregateSequence: 2,
+    payload: {
+      publicationId: 'pub-2',
+      examId: 'exam-1',
+      answerKeyVersionId: 'ak-2',
+      meritListVersion: 2,
+      publicationVersion: 2,
+      totalCandidates: 10,
+      normalised: true,
+      scoringAlgorithmVersion: 'v1',
+      normalizationVersion: 'v1',
+      releaseAt: now,
+      publishedAt: now,
+      isCorrection: true,
+      previousPublicationId: 'pub-1',
+      correctionReason: 'Corrected after accepted Q2 objection',
+      correctedBy: 'controller-1',
+      departmentNotificationRequired: true,
+    },
+  }) as ResultPublishedV2Event;
+
+  assert.equal(validateDomainEvent(v1Event).valid, true);
+  assert.equal(validateDomainEvent(v2Event).valid, true);
+
+  const normalizedV1 = normalizeResultPublishedEvent(v1Event);
+  const normalizedV2 = normalizeResultPublishedEvent(v2Event);
+  assert.equal(normalizedV1.publicationVersion, 1);
+  assert.equal(normalizedV1.isCorrection, false);
+  assert.equal(normalizedV2.publicationVersion, 2);
+  assert.equal(normalizedV2.isCorrection, true);
+  assert.equal(normalizedV2.departmentNotificationRequired, true);
 });

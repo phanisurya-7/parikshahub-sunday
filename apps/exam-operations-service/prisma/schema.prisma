@@ -121,6 +121,8 @@ model ConfirmedApplicationRef {
   applicationNumber String   @map("application_number") @db.VarChar(50)
   candidateId       String   @map("candidate_id") @db.Uuid
   candidateFullName String   @map("candidate_full_name") @db.VarChar(150)
+  candidateEmail    String?  @map("candidate_email") @db.VarChar(255)
+  candidatePhone    String?  @map("candidate_phone") @db.VarChar(30)
   examId            String   @map("exam_id") @db.Uuid
   sourceEventId     String   @unique @map("source_event_id") @db.Uuid
   confirmedAt       DateTime @map("confirmed_at")

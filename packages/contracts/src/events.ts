@@ -30,13 +30,28 @@ export const VERSIONED_EVENT_NAMES = {
   ANSWER_KEY_PUBLISHED_V1: 'AnswerKeyPublished.v1',
   ANSWER_SHEET_SCORED_V1: 'AnswerSheetScored.v1',
   RESULT_PUBLISHED_V1: 'ResultPublished.v1',
+  RESULT_PUBLISHED_V2: 'ResultPublished.v2',
 } as const;
+
+export const SUPPORTED_EVENT_VERSIONS: Record<EventType, readonly number[]> = {
+  [EVENT_TYPES.EXAM_CATALOG_UPSERTED]: [1],
+  [EVENT_TYPES.APPLICATION_CONFIRMED]: [1],
+  [EVENT_TYPES.CENTRE_ALLOCATED]: [1],
+  [EVENT_TYPES.ADMIT_CARD_ISSUED]: [1],
+  [EVENT_TYPES.ANSWER_SHEET_UPLOADED]: [1],
+  [EVENT_TYPES.ANSWER_KEY_PUBLISHED]: [1],
+  [EVENT_TYPES.ANSWER_SHEET_SCORED]: [1],
+  [EVENT_TYPES.RESULT_PUBLISHED]: [1, 2],
+};
 
 export type ExamCatalogStatus = 'DRAFT' | 'OPEN' | 'CLOSED' | 'ARCHIVED';
 
 /**
  * Generic versioned event envelope persisted in the transactional outbox
  * and dispatched over BullMQ queues.
+ *
+ * `aggregateSequence` is an optional monotonic per-aggregate sequence/version
+ * introduced compatibly for late/out-of-order protection without breaking v1 producers.
  */
 export interface EventEnvelope<
   TType extends EventType = EventType,
@@ -48,6 +63,7 @@ export interface EventEnvelope<
   eventVersion: TVersion;
   occurredAt: string;
   aggregateId: string;
+  aggregateSequence?: number;
   correlationId: string;
   payload: TPayload;
 }
@@ -80,6 +96,8 @@ export interface ApplicationConfirmedV1Payload {
   candidateSnapshot: {
     fullName: string;
     dateOfBirth: string;
+    email?: string;
+    phone?: string;
   };
   confirmedAt: string;
 }
@@ -115,6 +133,13 @@ export interface AdmitCardIssuedV1Payload {
   s3Key: string;
   checksumSha256: string;
   issuedAt: string;
+  admitCardVersion?: number;
+  isRegeneration?: boolean;
+  candidateName?: string;
+  candidateEmail?: string;
+  candidatePhone?: string;
+  examCode?: string;
+  examTitle?: string;
 }
 
 /**
@@ -161,8 +186,21 @@ export interface AnswerSheetScoredV1Payload {
   scoredAt: string;
 }
 
+export interface ResultPublishedRecipientSnapshot {
+  applicationId: string;
+  applicationNumber: string;
+  candidateId: string;
+  candidateName: string;
+  email?: string;
+  phone?: string;
+  rollNumber: string;
+  rank: number;
+  rawScore: number;
+  normalizedScore: number;
+}
+
 /**
- * 8. ResultPublished.v1
+ * 8a. ResultPublished.v1
  * Emitted by Result Service when normalised scores and merit list for an exam are finalised.
  */
 export interface ResultPublishedV1Payload {
@@ -173,6 +211,26 @@ export interface ResultPublishedV1Payload {
   totalCandidates: number;
   normalised: boolean;
   publishedAt: string;
+}
+
+/**
+ * 8b. ResultPublished.v2
+ * Evolved publication & controlled correction schema carrying traceability versions,
+ * correction audit fields, department notification trigger, and recipient contact snapshots.
+ */
+export interface ResultPublishedV2Payload extends ResultPublishedV1Payload {
+  publicationVersion: number;
+  examCode?: string;
+  examTitle?: string;
+  scoringAlgorithmVersion: string;
+  normalizationVersion: string;
+  releaseAt: string;
+  isCorrection: boolean;
+  previousPublicationId: string | null;
+  correctionReason: string | null;
+  correctedBy: string | null;
+  departmentNotificationRequired: boolean;
+  recipients?: ResultPublishedRecipientSnapshot[];
 }
 
 export type ExamCatalogUpsertedV1Event = EventEnvelope<
@@ -215,6 +273,12 @@ export type ResultPublishedV1Event = EventEnvelope<
   ResultPublishedV1Payload,
   1
 >;
+export type ResultPublishedV2Event = EventEnvelope<
+  typeof EVENT_TYPES.RESULT_PUBLISHED,
+  ResultPublishedV2Payload,
+  2
+>;
+export type ResultPublishedEvent = ResultPublishedV1Event | ResultPublishedV2Event;
 
 export type ParikshaHubEvent =
   | ExamCatalogUpsertedV1Event
@@ -224,7 +288,8 @@ export type ParikshaHubEvent =
   | AnswerSheetUploadedV1Event
   | AnswerKeyPublishedV1Event
   | AnswerSheetScoredV1Event
-  | ResultPublishedV1Event;
+  | ResultPublishedV1Event
+  | ResultPublishedV2Event;
 
 /**
  * Target BullMQ fan-out queues for each domain event type.

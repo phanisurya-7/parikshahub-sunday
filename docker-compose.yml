@@ -354,6 +354,78 @@ services:
       retries: 5
       start_period: 10s
 
+  notification-service:
+    image: parikshahub-notification:latest
+    build:
+      context: .
+      dockerfile: apps/notification-service/Dockerfile
+    container_name: parikshahub-notification-service
+    restart: unless-stopped
+    expose:
+      - "4004"
+    environment:
+      PORT: 4004
+      NODE_ENV: ${NODE_ENV:-development}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      DEPARTMENT_NOTIFICATION_EMAIL: ${DEPARTMENT_NOTIFICATION_EMAIL:-exam-department@parikshahub.local}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${NOTIFICATION_DB:-notification_db}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4004/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  notification-worker:
+    image: parikshahub-notification:latest
+    build:
+      context: .
+      dockerfile: apps/notification-service/Dockerfile
+    container_name: parikshahub-notification-worker
+    restart: unless-stopped
+    command: ["npm", "run", "worker", "--workspace=apps/notification-service"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      DEPARTMENT_NOTIFICATION_EMAIL: ${DEPARTMENT_NOTIFICATION_EMAIL:-exam-department@parikshahub.local}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-parikshahub}:${POSTGRES_PASSWORD:-parikshahub_secret}@postgres:5432/${NOTIFICATION_DB:-notification_db}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      NOTIFICATION_CONCURRENCY: ${NOTIFICATION_CONCURRENCY:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const net=require('net'); Promise.all([new Promise((res,rej)=>{const s=net.connect(5432,'postgres',()=>{s.end();res();});s.on('error',rej);}),new Promise((res,rej)=>{const s=net.connect(6379,'redis',()=>{s.end();res();});s.on('error',rej);})]).then(()=>process.exit(0)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   gateway:
     build:
       context: ./apps/gateway
@@ -368,6 +440,8 @@ services:
       exam-operations-service:
         condition: service_healthy
       result-service:
+        condition: service_healthy
+      notification-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4000/gateway-health || exit 1"]

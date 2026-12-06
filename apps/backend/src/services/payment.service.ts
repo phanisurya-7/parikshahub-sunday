@@ -462,11 +462,20 @@ export async function processSimulatedCallback(
               select: {
                 fullName: true,
                 dateOfBirth: true,
+                email: true,
+                phone: true,
               },
             },
           },
         });
         updatedPayment.application.status = ApplicationStatus.CONFIRMED;
+
+        const candidateWithContact = updatedApplication.candidate as {
+          fullName: string;
+          dateOfBirth: Date;
+          email?: string;
+          phone?: string;
+        };
 
         const confirmedEvent = createEventEnvelope({
           eventType: EVENT_TYPES.APPLICATION_CONFIRMED,
@@ -479,8 +488,10 @@ export async function processSimulatedCallback(
             paymentId: updatedPayment.id,
             gatewayTransactionId: updatedPayment.gatewayTransactionId ?? null,
             candidateSnapshot: {
-              fullName: updatedApplication.candidate.fullName,
-              dateOfBirth: updatedApplication.candidate.dateOfBirth.toISOString().slice(0, 10),
+              fullName: candidateWithContact.fullName,
+              dateOfBirth: candidateWithContact.dateOfBirth.toISOString().slice(0, 10),
+              ...(candidateWithContact.email ? { email: candidateWithContact.email } : {}),
+              ...(candidateWithContact.phone ? { phone: candidateWithContact.phone } : {}),
             },
             confirmedAt: updatedPayment.updatedAt.toISOString(),
           },

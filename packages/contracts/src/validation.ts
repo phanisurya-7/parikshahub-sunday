@@ -6,6 +6,9 @@ import {
   EventType,
   ExamCatalogStatus,
   ParikshaHubEvent,
+  ResultPublishedEvent,
+  ResultPublishedV2Payload,
+  SUPPORTED_EVENT_VERSIONS,
 } from './events';
 
 export type ContractValidationResult<T> =
@@ -86,6 +89,18 @@ const PAYLOAD_VALIDATORS_V1: Record<EventType, PayloadValidator> = {
       if (!isIsoTimestamp(payload.candidateSnapshot.dateOfBirth)) {
         errors.push('payload.candidateSnapshot.dateOfBirth must be a valid ISO date');
       }
+      if (
+        payload.candidateSnapshot.email !== undefined &&
+        !isNonEmptyString(payload.candidateSnapshot.email)
+      ) {
+        errors.push('payload.candidateSnapshot.email must be a non-empty string when provided');
+      }
+      if (
+        payload.candidateSnapshot.phone !== undefined &&
+        !isNonEmptyString(payload.candidateSnapshot.phone)
+      ) {
+        errors.push('payload.candidateSnapshot.phone must be a non-empty string when provided');
+      }
     }
   },
   [EVENT_TYPES.CENTRE_ALLOCATED]: (payload, errors) => {
@@ -153,11 +168,38 @@ const PAYLOAD_VALIDATORS_V1: Record<EventType, PayloadValidator> = {
 };
 
 /**
+ * Validates both v1 and v2 ResultPublished payloads.
+ */
+function validateResultPublishedV2(payload: Record<string, unknown>, errors: string[]): void {
+  PAYLOAD_VALIDATORS_V1[EVENT_TYPES.RESULT_PUBLISHED](payload, errors);
+  requireStrings(payload, ['scoringAlgorithmVersion', 'normalizationVersion'], errors);
+  requireIsoFields(payload, ['releaseAt'], errors);
+  if (!isNonNegativeInt(payload.publicationVersion) || (payload.publicationVersion as number) < 1) {
+    errors.push('payload.publicationVersion must be an integer >= 1');
+  }
+  if (typeof payload.isCorrection !== 'boolean') {
+    errors.push('payload.isCorrection must be a boolean');
+  }
+  if (typeof payload.departmentNotificationRequired !== 'boolean') {
+    errors.push('payload.departmentNotificationRequired must be a boolean');
+  }
+  if (payload.previousPublicationId !== null && !isNonEmptyString(payload.previousPublicationId)) {
+    errors.push('payload.previousPublicationId must be a non-empty string or null');
+  }
+  if (payload.correctionReason !== null && !isNonEmptyString(payload.correctionReason)) {
+    errors.push('payload.correctionReason must be a non-empty string or null');
+  }
+  if (payload.correctedBy !== null && !isNonEmptyString(payload.correctedBy)) {
+    errors.push('payload.correctedBy must be a non-empty string or null');
+  }
+}
+
+/**
  * Validates the common versioned envelope metadata shared by all ParikshaHub events.
  */
 export function validateEventEnvelope(
   input: unknown
-): ContractValidationResult<EventEnvelope<EventType, Record<string, unknown>, 1>> {
+): ContractValidationResult<EventEnvelope<EventType, Record<string, unknown>, number>> {
   if (!isRecord(input)) {
     return { valid: false, errors: ['Event must be a JSON object'] };
   }
@@ -169,15 +211,28 @@ export function validateEventEnvelope(
   }
   if (!ALL_EVENT_TYPES.includes(input.eventType as EventType)) {
     errors.push(`eventType must be one of: ${ALL_EVENT_TYPES.join(', ')}`);
-  }
-  if (input.eventVersion !== 1) {
-    errors.push('eventVersion must be 1');
+  } else {
+    const allowedVersions = SUPPORTED_EVENT_VERSIONS[input.eventType as EventType];
+    if (
+      typeof input.eventVersion !== 'number' ||
+      !allowedVersions.includes(input.eventVersion)
+    ) {
+      errors.push(
+        `eventVersion ${String(input.eventVersion)} is not supported for ${String(input.eventType)} (supported: ${allowedVersions.join(', ')})`
+      );
+    }
   }
   if (!isIsoTimestamp(input.occurredAt)) {
     errors.push('occurredAt must be a valid ISO-8601 timestamp');
   }
   if (!isNonEmptyString(input.aggregateId)) {
     errors.push('aggregateId must be a non-empty string');
+  }
+  if (
+    input.aggregateSequence !== undefined &&
+    (!isNonNegativeInt(input.aggregateSequence) || input.aggregateSequence < 1)
+  ) {
+    errors.push('aggregateSequence must be an integer >= 1 when provided');
   }
   if (!isNonEmptyString(input.correlationId)) {
     errors.push('correlationId must be a non-empty string');
@@ -192,12 +247,12 @@ export function validateEventEnvelope(
 
   return {
     valid: true,
-    value: input as unknown as EventEnvelope<EventType, Record<string, unknown>, 1>,
+    value: input as unknown as EventEnvelope<EventType, Record<string, unknown>, number>,
   };
 }
 
 /**
- * Validates both envelope fields and the event-specific v1 payload schema.
+ * Validates both envelope fields and the event-version-specific payload schema.
  */
 export function validateDomainEvent(input: unknown): ContractValidationResult<ParikshaHubEvent> {
   const envelopeResult = validateEventEnvelope(input);
@@ -206,8 +261,13 @@ export function validateDomainEvent(input: unknown): ContractValidationResult<Pa
   }
 
   const errors: string[] = [];
-  const validator = PAYLOAD_VALIDATORS_V1[envelopeResult.value.eventType];
-  validator(envelopeResult.value.payload, errors);
+  const { eventType, eventVersion, payload } = envelopeResult.value;
+  if (eventType === EVENT_TYPES.RESULT_PUBLISHED && eventVersion === 2) {
+    validateResultPublishedV2(payload, errors);
+  } else {
+    const validator = PAYLOAD_VALIDATORS_V1[eventType];
+    validator(payload, errors);
+  }
 
   if (errors.length > 0) {
     return { valid: false, errors };
@@ -220,23 +280,58 @@ export function validateDomainEvent(input: unknown): ContractValidationResult<Pa
 }
 
 /**
- * Constructs a versioned v1 event envelope with defaults for eventId and occurredAt.
+ * Normalizes both ResultPublished.v1 and ResultPublished.v2 envelopes into a
+ * unified canonical representation so downstream consumers handle v1 & v2 uniformly.
  */
-export function createEventEnvelope<TType extends EventType, TPayload>(params: {
+export function normalizeResultPublishedEvent(
+  event: ResultPublishedEvent
+): ResultPublishedV2Payload {
+  if (event.eventVersion === 2) {
+    return event.payload;
+  }
+
+  return {
+    ...event.payload,
+    publicationVersion: event.payload.meritListVersion,
+    scoringAlgorithmVersion: 'v1',
+    normalizationVersion: 'v1',
+    releaseAt: event.payload.publishedAt,
+    isCorrection: false,
+    previousPublicationId: null,
+    correctionReason: null,
+    correctedBy: null,
+    departmentNotificationRequired: false,
+  };
+}
+
+/**
+ * Constructs a versioned event envelope with defaults for eventVersion (1),
+ * eventId, and occurredAt.
+ */
+export function createEventEnvelope<
+  TType extends EventType,
+  TPayload,
+  TVersion extends number = 1,
+>(params: {
   eventType: TType;
   aggregateId: string;
   correlationId?: string;
   payload: TPayload;
+  eventVersion?: TVersion;
+  aggregateSequence?: number;
   eventId?: string;
   occurredAt?: string;
-}): EventEnvelope<TType, TPayload, 1> {
+}): EventEnvelope<TType, TPayload, TVersion> {
   const eventId = params.eventId ?? crypto.randomUUID();
   return {
     eventId,
     eventType: params.eventType,
-    eventVersion: 1,
+    eventVersion: (params.eventVersion ?? 1) as TVersion,
     occurredAt: params.occurredAt ?? new Date().toISOString(),
     aggregateId: params.aggregateId,
+    ...(params.aggregateSequence !== undefined
+      ? { aggregateSequence: params.aggregateSequence }
+      : {}),
     correlationId: params.correlationId ?? eventId,
     payload: params.payload,
   };

@@ -124,3 +124,49 @@ export const listObjectionsQuerySchema = z.object({
   examId: z.string().uuid().optional(),
   status: z.nativeEnum(ObjectionStatus).optional(),
 });
+
+export const examIdParamSchema = z.object({
+  examId: z.string().uuid('examId must be a valid UUID'),
+});
+
+export const configurePublicationSchema = z.object({
+  examId: z.string().uuid('examId must be a valid UUID'),
+  releaseAt: z.string().datetime({ message: 'releaseAt must be a valid ISO-8601 datetime' }),
+  expectedScoringVersion: z.string().trim().min(1).max(40).default('v1'),
+  expectedNormalizationVersion: z.string().trim().min(1).max(40).default('v1'),
+  normalizationEnabled: z.boolean().default(false),
+  tieBreakerRule: z
+    .string()
+    .trim()
+    .min(5)
+    .max(160)
+    .default('NORM_DESC_RAW_DESC_CORRECT_DESC_INCORRECT_ASC_APPNUM_ASC'),
+});
+
+export const publishResultsSchema = z.object({
+  examId: z.string().uuid('examId must be a valid UUID'),
+  answerKeyVersionId: z.string().uuid().optional(),
+  scoringAlgorithmVersion: z.string().trim().min(1).max(40).default('v1'),
+  normalizationVersion: z.string().trim().min(1).max(40).default('v1'),
+  normalizationEnabled: z.boolean().optional(),
+  releaseAt: z.string().datetime().optional(),
+  idempotencyKey: z.string().trim().min(4).max(180).optional(),
+});
+
+export const correctPublicationSchema = z.object({
+  correctionReason: z.string().trim().min(5, 'correctionReason is required').max(1000),
+  answerKeyVersionId: z.string().uuid().optional(),
+  scoringAlgorithmVersion: z.string().trim().min(1).max(40).default('v1'),
+  normalizationVersion: z.string().trim().min(1).max(40).default('v1'),
+  normalizationEnabled: z.boolean().optional(),
+  idempotencyKey: z.string().trim().min(4).max(180).optional(),
+});
+
+export const rebuildProjectionsSchema = z.object({
+  examId: z.string().uuid().optional(),
+});
+
+export const meritListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(20),
+});

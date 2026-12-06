@@ -151,6 +151,14 @@ describe.runIf(RUN_PG)('Admit Card PostgreSQL, BullMQ & Silo Integration + Crash
   beforeEach(async () => {
     testSeq += 1;
     queueName = `${baseQueueName}.${testSeq}`;
+    const cardIds = (
+      await prisma.admitCard.findMany({ where: { examId }, select: { id: true } })
+    ).map((c) => c.id);
+    if (cardIds.length > 0) {
+      await prisma.outboxEvent.deleteMany({
+        where: { aggregateId: { in: cardIds } },
+      });
+    }
     await prisma.admitCardJob.deleteMany({ where: { examId } });
     await prisma.admitCard.deleteMany({ where: { examId } });
   });
@@ -169,6 +177,14 @@ describe.runIf(RUN_PG)('Admit Card PostgreSQL, BullMQ & Silo Integration + Crash
       await minioClient.removeObject(MINIO_BUCKET, key).catch(() => {});
     }
 
+    const cardIds = (
+      await prisma.admitCard.findMany({ where: { examId }, select: { id: true } })
+    ).map((c) => c.id);
+    if (cardIds.length > 0) {
+      await prisma.outboxEvent.deleteMany({
+        where: { aggregateId: { in: cardIds } },
+      });
+    }
     await prisma.admitCardJob.deleteMany({ where: { examId } });
     await prisma.admitCard.deleteMany({ where: { examId } });
     await prisma.centreAllocation.deleteMany({ where: { examId } });

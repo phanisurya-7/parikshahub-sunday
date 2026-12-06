@@ -13,12 +13,19 @@ export type {
   ExamCatalogUpsertedV1Payload,
   ParikshaHubEvent,
   QueueName,
+  ResultPublishedEvent,
+  ResultPublishedRecipientSnapshot,
+  ResultPublishedV1Event,
+  ResultPublishedV1Payload,
+  ResultPublishedV2Event,
+  ResultPublishedV2Payload,
 } from '@parikshahub/contracts';
 
 export {
   createEventEnvelope,
   EVENT_QUEUE_ROUTES,
   EVENT_TYPES,
+  normalizeResultPublishedEvent,
   QUEUE_NAMES,
   validateDomainEvent,
   validateEventEnvelope,

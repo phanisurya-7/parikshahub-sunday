@@ -236,6 +236,7 @@ export class OutboxRelay {
     const candidate = createEventEnvelope({
       eventId: record.id,
       eventType,
+      eventVersion: record.eventVersion,
       aggregateId: record.aggregateId,
       correlationId: record.id,
       occurredAt: record.createdAt.toISOString(),

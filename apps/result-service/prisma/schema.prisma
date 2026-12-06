@@ -72,6 +72,8 @@ model ConfirmedApplicationRef {
   applicationNumber String   @map("application_number") @db.VarChar(50)
   candidateId       String   @map("candidate_id") @db.Uuid
   candidateFullName String   @map("candidate_full_name") @db.VarChar(150)
+  candidateEmail    String?  @map("candidate_email") @db.VarChar(255)
+  candidatePhone    String?  @map("candidate_phone") @db.VarChar(30)
   examId            String   @map("exam_id") @db.Uuid
   sourceEventId     String   @unique @map("source_event_id") @db.Uuid
   confirmedAt       DateTime @map("confirmed_at")
@@ -274,4 +276,138 @@ model OutboxEvent {
   @@index([status, nextAttemptAt, createdAt])
   @@index([aggregateType, aggregateId])
   @@map("outbox_events")
+}
+
+model ResultPublicationConfig {
+  id                           String   @id @default(uuid()) @db.Uuid
+  examId                       String   @unique @map("exam_id") @db.Uuid
+  expectedScoringVersion       String   @default("v1") @map("expected_scoring_version") @db.VarChar(40)
+  expectedNormalizationVersion String   @default("v1") @map("expected_normalization_version") @db.VarChar(40)
+  normalizationEnabled         Boolean  @default(false) @map("normalization_enabled")
+  releaseAt                    DateTime @map("release_at")
+  tieBreakerRule               String   @default("NORM_DESC_RAW_DESC_CORRECT_DESC_INCORRECT_ASC_APPNUM_ASC") @map("tie_breaker_rule") @db.VarChar(160)
+  createdAt                    DateTime @default(now()) @map("created_at")
+  updatedAt                    DateTime @updatedAt @map("updated_at")
+
+  @@map("result_publication_configs")
+}
+
+model ResultPublication {
+  id                        String   @id @default(uuid()) @db.Uuid
+  examId                    String   @map("exam_id") @db.Uuid
+  publicationVersion        Int      @map("publication_version")
+  answerKeyVersionId        String   @map("answer_key_version_id") @db.Uuid
+  answerKeyVersion          Int      @map("answer_key_version")
+  scoringAlgorithmVersion   String   @map("scoring_algorithm_version") @db.VarChar(40)
+  normalizationVersion      String   @map("normalization_version") @db.VarChar(40)
+  normalised                Boolean  @default(false)
+  tieBreakerRule            String   @map("tie_breaker_rule") @db.VarChar(160)
+  totalCandidates           Int      @map("total_candidates")
+  releaseAt                 DateTime @map("release_at")
+  publishedAt               DateTime @map("published_at")
+  publishedBy               String   @map("published_by") @db.VarChar(120)
+  isActive                  Boolean  @default(true) @map("is_active")
+  isCorrection              Boolean  @default(false) @map("is_correction")
+  previousPublicationId     String?  @map("previous_publication_id") @db.Uuid
+  correctionReason          String?  @map("correction_reason") @db.VarChar(1000)
+  idempotencyKey            String   @unique @map("idempotency_key") @db.VarChar(180)
+  snapshotChecksum          String   @map("snapshot_checksum") @db.VarChar(64)
+  snapshotPayload           Json     @map("snapshot_payload")
+  createdAt                 DateTime @default(now()) @map("created_at")
+
+  meritEntries MeritListEntry[]
+
+  @@unique([examId, publicationVersion])
+  @@index([examId, isActive])
+  @@map("result_publications")
+}
+
+model MeritListEntry {
+  id                      String   @id @default(uuid()) @db.Uuid
+  publicationId           String   @map("publication_id") @db.Uuid
+  examId                  String   @map("exam_id") @db.Uuid
+  publicationVersion      Int      @map("publication_version")
+  applicationId           String   @map("application_id") @db.Uuid
+  applicationNumber       String   @map("application_number") @db.VarChar(50)
+  candidateId             String   @map("candidate_id") @db.Uuid
+  candidateName           String   @map("candidate_name") @db.VarChar(150)
+  rollNumber              String   @map("roll_number") @db.VarChar(60)
+  answerSheetRefId        String   @map("answer_sheet_ref_id") @db.Uuid
+  answerSheetS3Key        String   @map("answer_sheet_s3_key") @db.VarChar(255)
+  answerSheetChecksum     String   @map("answer_sheet_checksum") @db.VarChar(64)
+  answerKeyVersionId      String   @map("answer_key_version_id") @db.Uuid
+  answerKeyVersion        Int      @map("answer_key_version")
+  candidateScoreId        String   @map("candidate_score_id") @db.Uuid
+  scoringAlgorithmVersion String   @map("scoring_algorithm_version") @db.VarChar(40)
+  normalizationVersion    String   @map("normalization_version") @db.VarChar(40)
+  rawScore                Float    @map("raw_score")
+  maxScore                Float    @map("max_score")
+  normalizedScore         Float    @map("normalized_score")
+  correctCount            Int      @map("correct_count")
+  incorrectCount          Int      @map("incorrect_count")
+  unattemptedCount        Int      @map("unattempted_count")
+  droppedCount            Int      @map("dropped_count")
+  rank                    Int
+  isActive                Boolean  @default(true) @map("is_active")
+  createdAt               DateTime @default(now()) @map("created_at")
+
+  publication ResultPublication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@unique([publicationId, applicationId])
+  @@unique([publicationId, rank])
+  @@index([examId, isActive, rank])
+  @@index([applicationId, isActive])
+  @@map("merit_list_entries")
+}
+
+model PublishedResultReadModel {
+  id                      String   @id @default(uuid()) @db.Uuid
+  examId                  String   @map("exam_id") @db.Uuid
+  examCode                String   @map("exam_code") @db.VarChar(40)
+  examTitle               String   @map("exam_title") @db.VarChar(200)
+  publicationId           String   @map("publication_id") @db.Uuid
+  publicationVersion      Int      @map("publication_version")
+  applicationId           String   @unique @map("application_id") @db.Uuid
+  applicationNumber       String   @map("application_number") @db.VarChar(50)
+  candidateId             String   @map("candidate_id") @db.Uuid
+  candidateName           String   @map("candidate_name") @db.VarChar(150)
+  rollNumber              String   @map("roll_number") @db.VarChar(60)
+  answerSheetS3Key        String   @map("answer_sheet_s3_key") @db.VarChar(255)
+  answerSheetChecksum     String   @map("answer_sheet_checksum") @db.VarChar(64)
+  answerKeyVersionId      String   @map("answer_key_version_id") @db.Uuid
+  answerKeyVersion        Int      @map("answer_key_version")
+  candidateScoreId        String   @map("candidate_score_id") @db.Uuid
+  scoringAlgorithmVersion String   @map("scoring_algorithm_version") @db.VarChar(40)
+  normalizationVersion    String   @map("normalization_version") @db.VarChar(40)
+  rawScore                Float    @map("raw_score")
+  maxScore                Float    @map("max_score")
+  normalizedScore         Float    @map("normalized_score")
+  correctCount            Int      @map("correct_count")
+  incorrectCount          Int      @map("incorrect_count")
+  unattemptedCount        Int      @map("unattempted_count")
+  droppedCount            Int      @map("dropped_count")
+  rank                    Int
+  totalCandidates         Int      @map("total_candidates")
+  isCorrection            Boolean  @default(false) @map("is_correction")
+  correctionReason        String?  @map("correction_reason") @db.VarChar(1000)
+  publishedAt             DateTime @map("published_at")
+  rebuiltAt               DateTime @default(now()) @map("rebuilt_at")
+
+  @@index([examId, rank])
+  @@index([candidateId, publishedAt(sort: Desc)])
+  @@map("published_result_read_models")
+}
+
+model ResultPublicationAuditLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  examId        String   @map("exam_id") @db.Uuid
+  publicationId String?  @map("publication_id") @db.Uuid
+  action        String   @db.VarChar(60)
+  actorId       String   @map("actor_id") @db.VarChar(120)
+  reason        String?  @db.VarChar(1000)
+  details       Json?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([examId, createdAt])
+  @@map("result_publication_audit_logs")
 }
