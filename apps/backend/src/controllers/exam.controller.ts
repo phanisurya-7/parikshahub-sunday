@@ -2,8 +2,10 @@ import { Request, Response } from 'express';
 import {
   createExam,
   DuplicateExamCodeError,
+  ExamNotFoundError,
   getExamById,
   listOpenExams,
+  syncExamCatalog,
 } from '../services/exam.service';
 import { createExamSchema, examIdParamSchema } from '../validators/exam.validator';
 
@@ -80,6 +82,37 @@ export async function createExamController(req: Request, res: Response): Promise
     }
 
     console.error('[exam] Unexpected error creating exam:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/**
+ * POST /api/exams/:examId/sync
+ * Admin-only endpoint to emit ExamCatalogUpserted.v1 for an existing examination via outbox.
+ */
+export async function syncExamController(req: Request, res: Response): Promise<void> {
+  const params = examIdParamSchema.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({
+      error: 'Validation failed',
+      details: params.error.flatten().fieldErrors,
+    });
+    return;
+  }
+
+  try {
+    const result = await syncExamCatalog(params.data.examId);
+    res.status(200).json({
+      message: 'Exam synchronization event queued',
+      ...result,
+    });
+  } catch (error) {
+    if (error instanceof ExamNotFoundError) {
+      res.status(error.statusCode).json({ error: error.message });
+      return;
+    }
+
+    console.error('[exam] Unexpected error synchronizing exam:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 }

@@ -3,6 +3,8 @@
 ## 1. System Overview
 ParikshaHub is an event-driven, multi-service public examination platform composed of an Nginx API Gateway, a React/TypeScript frontend, four domain-isolated Node.js/Express/TypeScript microservices, dedicated background BullMQ workers, four isolated PostgreSQL databases (`parikshahub`, `exam_ops_db`, `result_db`, `notification_db`), Redis (`appendonly yes`, `noeviction`), and S3-compatible Silo object storage (`pgsty/silo:latest`).
 
+![ParikshaHub Event-Driven System Architecture](architecture-diagram.png)
+
 ```mermaid
 flowchart LR
   Client["Candidate / Admin Client"] --> GW["Nginx API Gateway :4000"]

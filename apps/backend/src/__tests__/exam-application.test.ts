@@ -305,6 +305,116 @@ describe('Exam & ExamApplication APIs (mocked Prisma)', () => {
       const missing = await invokeApp('GET', `/api/exams/${EXAM_ID}`);
       expect(missing.statusCode).toBe(404);
     });
+
+    it('POST /api/exams/:examId/sync allows authorized admin, preserves existing exam, emits ExamCatalogUpserted.v1, and handles retries safely', async () => {
+      const existingExam = {
+        id: EXAM_ID,
+        examCode: 'CCSE-2026',
+        title: 'Combined Civil Services Preliminary Exam 2026',
+        description: null,
+        applicationStartDate: startDate,
+        applicationEndDate: endDate,
+        applicationFee: new Prisma.Decimal('500.00'),
+        status: ExamStatus.OPEN,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const examFindUniqueMock = vi.fn().mockResolvedValue(existingExam);
+      const examCreateMock = vi.fn();
+      const examUpdateMock = vi.fn();
+      const outboxCreateMock = vi.fn().mockResolvedValue({ id: 'outbox-sync-1' });
+
+      vi.spyOn(prisma, '$transaction').mockImplementation((async (fn: any) =>
+        fn({
+          exam: {
+            findUnique: examFindUniqueMock,
+            create: examCreateMock,
+            update: examUpdateMock,
+          },
+          outboxEvent: { create: outboxCreateMock },
+        })) as any);
+
+      const first = await invokeApp('POST', `/api/exams/${EXAM_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+
+      expect(first.statusCode).toBe(200);
+      expect(first.body.message).toBe('Exam synchronization event queued');
+      expect(first.body.exam.id).toBe(EXAM_ID);
+      expect(first.body.exam.examCode).toBe('CCSE-2026');
+      expect(first.body.outboxEventId).toBeTruthy();
+      expect(examCreateMock).not.toHaveBeenCalled();
+      expect(examUpdateMock).not.toHaveBeenCalled();
+      expect(outboxCreateMock).toHaveBeenCalledTimes(1);
+      expect(outboxCreateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            aggregateType: 'Exam',
+            aggregateId: EXAM_ID,
+            eventType: 'ExamCatalogUpserted',
+            eventVersion: 1,
+            payload: expect.objectContaining({
+              examId: EXAM_ID,
+              examCode: 'CCSE-2026',
+              title: 'Combined Civil Services Preliminary Exam 2026',
+              status: 'OPEN',
+              applicationFee: '500',
+            }),
+          }),
+        })
+      );
+
+      // Repeated synchronization succeeds cleanly without creating/modifying exams
+      const second = await invokeApp('POST', `/api/exams/${EXAM_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(second.statusCode).toBe(200);
+      expect(second.body.exam.id).toBe(EXAM_ID);
+      expect(second.body.outboxEventId).toBeTruthy();
+      expect(second.body.outboxEventId).not.toBe(first.body.outboxEventId);
+      expect(examCreateMock).not.toHaveBeenCalled();
+      expect(examUpdateMock).not.toHaveBeenCalled();
+      expect(outboxCreateMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('POST /api/exams/:examId/sync rejects unauthorized callers and returns 404 for missing exams', async () => {
+      const txSpy = vi.spyOn(prisma, '$transaction');
+
+      const missingHeaderRes = await invokeApp('POST', `/api/exams/${EXAM_ID}/sync`);
+      expect(missingHeaderRes.statusCode).toBe(401);
+
+      const candidateRes = await invokeApp('POST', `/api/exams/${EXAM_ID}/sync`, {
+        cookie: candidateACookie,
+      });
+      expect(candidateRes.statusCode).toBe(403);
+
+      const wrongKeyRes = await invokeApp('POST', `/api/exams/${EXAM_ID}/sync`, {
+        headers: { 'x-admin-api-key': 'wrong-admin-key' },
+      });
+      expect(wrongKeyRes.statusCode).toBe(403);
+      expect(txSpy).not.toHaveBeenCalled();
+
+      const invalidIdRes = await invokeApp('POST', '/api/exams/not-a-uuid/sync', {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(invalidIdRes.statusCode).toBe(400);
+      expect(txSpy).not.toHaveBeenCalled();
+
+      const outboxCreateMock = vi.fn();
+      txSpy.mockImplementation((async (fn: any) =>
+        fn({
+          exam: { findUnique: vi.fn().mockResolvedValueOnce(null) },
+          outboxEvent: { create: outboxCreateMock },
+        })) as any);
+
+      const notFoundRes = await invokeApp('POST', `/api/exams/${EXAM_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(notFoundRes.statusCode).toBe(404);
+      expect(notFoundRes.body.error).toBe('Exam not found');
+      expect(outboxCreateMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('Application APIs (/api/applications)', () => {
@@ -515,6 +625,251 @@ describe('Exam & ExamApplication APIs (mocked Prisma)', () => {
       expect(otherRes.body).toEqual({
         error: 'You do not have permission to view this application',
       });
+    });
+
+    it('POST /api/applications/:applicationId/sync synchronizes a CONFIRMED application via ApplicationConfirmed.v1 outbox and supports retries safely', async () => {
+      const paymentUpdatedAt = new Date('2026-12-06T12:00:00.000Z');
+      const confirmedAppRecord = {
+        id: APPLICATION_ID,
+        candidateId: CANDIDATE_A_ID,
+        examId: EXAM_ID,
+        applicationNumber: 'APP-2026-F8B1E8D6',
+        status: ApplicationStatus.CONFIRMED,
+        createdAt: now,
+        updatedAt: now,
+        exam: {
+          id: EXAM_ID,
+          examCode: 'CCSE-2026',
+          title: 'Combined Civil Services Preliminary Exam 2026',
+          applicationStartDate: activeStart,
+          applicationEndDate: activeEnd,
+          applicationFee: new Prisma.Decimal('500.00'),
+          status: ExamStatus.OPEN,
+        },
+        candidate: {
+          fullName: 'phani',
+          dateOfBirth: new Date('2000-01-15T00:00:00.000Z'),
+          email: 'phani7@gmail.com',
+          phone: '+919876543210',
+        },
+        payments: [
+          {
+            id: '1a0f1ba9-859d-467e-a19d-e6400f3a7ef5',
+            gatewayTransactionId: 'SIM-DEV-5FA448F8',
+            updatedAt: paymentUpdatedAt,
+          },
+        ],
+      };
+
+      const findUniqueMock = vi.fn().mockResolvedValue(confirmedAppRecord);
+      const appUpdateMock = vi.fn();
+      const paymentUpdateMock = vi.fn();
+      const outboxCreateMock = vi.fn().mockResolvedValue({ id: 'outbox-app-sync' });
+
+      vi.spyOn(prisma, '$transaction').mockImplementation((async (fn: any) =>
+        fn({
+          examApplication: { findUnique: findUniqueMock, update: appUpdateMock },
+          payment: { update: paymentUpdateMock },
+          outboxEvent: { create: outboxCreateMock },
+        })) as any);
+
+      const first = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+        body: {
+          candidateId: CANDIDATE_A_ID,
+          examId: EXAM_ID,
+        },
+      });
+
+      expect(first.statusCode).toBe(200);
+      expect(first.body.message).toBe('Application synchronization event queued');
+      expect(first.body.application.id).toBe(APPLICATION_ID);
+      expect(first.body.application.status).toBe('CONFIRMED');
+      expect(first.body.paymentId).toBe('1a0f1ba9-859d-467e-a19d-e6400f3a7ef5');
+      expect(first.body.outboxEventId).toBeTruthy();
+      expect(appUpdateMock).not.toHaveBeenCalled();
+      expect(paymentUpdateMock).not.toHaveBeenCalled();
+      expect(outboxCreateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            aggregateType: 'ExamApplication',
+            aggregateId: APPLICATION_ID,
+            eventType: 'ApplicationConfirmed',
+            eventVersion: 1,
+            payload: expect.objectContaining({
+              applicationId: APPLICATION_ID,
+              applicationNumber: 'APP-2026-F8B1E8D6',
+              candidateId: CANDIDATE_A_ID,
+              examId: EXAM_ID,
+              paymentId: '1a0f1ba9-859d-467e-a19d-e6400f3a7ef5',
+              gatewayTransactionId: 'SIM-DEV-5FA448F8',
+              confirmedAt: paymentUpdatedAt.toISOString(),
+              candidateSnapshot: expect.objectContaining({
+                fullName: 'phani',
+                dateOfBirth: '2000-01-15',
+                email: 'phani7@gmail.com',
+                phone: '+919876543210',
+              }),
+            }),
+          }),
+        })
+      );
+
+      // Repeated synchronization succeeds without altering application or payment
+      const second = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(second.statusCode).toBe(200);
+      expect(second.body.outboxEventId).toBeTruthy();
+      expect(second.body.outboxEventId).not.toBe(first.body.outboxEventId);
+      expect(appUpdateMock).not.toHaveBeenCalled();
+      expect(paymentUpdateMock).not.toHaveBeenCalled();
+      expect(outboxCreateMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('POST /api/applications/:applicationId/sync enforces admin auth, validates input, and rejects non-confirmed/mismatched/missing applications', async () => {
+      const txSpy = vi.spyOn(prisma, '$transaction');
+
+      const missingAuth = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`);
+      expect(missingAuth.statusCode).toBe(401);
+
+      const candidateAuth = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        cookie: candidateACookie,
+      });
+      expect(candidateAuth.statusCode).toBe(403);
+
+      const wrongKey = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': 'wrong-admin-key' },
+      });
+      expect(wrongKey.statusCode).toBe(403);
+
+      const badParam = await invokeApp('POST', '/api/applications/not-a-uuid/sync', {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(badParam.statusCode).toBe(400);
+      expect(txSpy).not.toHaveBeenCalled();
+
+      const outboxCreateMock = vi.fn();
+      const findUniqueMock = vi
+        .fn()
+        // 1. Missing application
+        .mockResolvedValueOnce(null)
+        // 2. Non-confirmed application
+        .mockResolvedValueOnce({
+          id: APPLICATION_ID,
+          candidateId: CANDIDATE_A_ID,
+          examId: EXAM_ID,
+          applicationNumber: 'APP-2026-DRAFT',
+          status: ApplicationStatus.PAYMENT_PENDING,
+          createdAt: now,
+          updatedAt: now,
+          exam: {
+            id: EXAM_ID,
+            examCode: 'CCSE-2026',
+            title: 'CCSE',
+            applicationStartDate: activeStart,
+            applicationEndDate: activeEnd,
+            applicationFee: new Prisma.Decimal('500.00'),
+            status: ExamStatus.OPEN,
+          },
+          candidate: {
+            fullName: 'phani',
+            dateOfBirth: new Date('2000-01-15T00:00:00.000Z'),
+            email: 'phani7@gmail.com',
+            phone: '+919876543210',
+          },
+          payments: [],
+        })
+        // 3. Mismatched candidateId
+        .mockResolvedValueOnce({
+          id: APPLICATION_ID,
+          candidateId: CANDIDATE_A_ID,
+          examId: EXAM_ID,
+          applicationNumber: 'APP-2026-CONF',
+          status: ApplicationStatus.CONFIRMED,
+          createdAt: now,
+          updatedAt: now,
+          exam: {
+            id: EXAM_ID,
+            examCode: 'CCSE-2026',
+            title: 'CCSE',
+            applicationStartDate: activeStart,
+            applicationEndDate: activeEnd,
+            applicationFee: new Prisma.Decimal('500.00'),
+            status: ExamStatus.OPEN,
+          },
+          candidate: {
+            fullName: 'phani',
+            dateOfBirth: new Date('2000-01-15T00:00:00.000Z'),
+            email: 'phani7@gmail.com',
+            phone: '+919876543210',
+          },
+          payments: [
+            {
+              id: '1a0f1ba9-859d-467e-a19d-e6400f3a7ef5',
+              gatewayTransactionId: 'SIM-DEV-5FA448F8',
+              updatedAt: now,
+            },
+          ],
+        })
+        // 4. CONFIRMED without SUCCESS payment
+        .mockResolvedValueOnce({
+          id: APPLICATION_ID,
+          candidateId: CANDIDATE_A_ID,
+          examId: EXAM_ID,
+          applicationNumber: 'APP-2026-NOPAY',
+          status: ApplicationStatus.CONFIRMED,
+          createdAt: now,
+          updatedAt: now,
+          exam: {
+            id: EXAM_ID,
+            examCode: 'CCSE-2026',
+            title: 'CCSE',
+            applicationStartDate: activeStart,
+            applicationEndDate: activeEnd,
+            applicationFee: new Prisma.Decimal('500.00'),
+            status: ExamStatus.OPEN,
+          },
+          candidate: {
+            fullName: 'phani',
+            dateOfBirth: new Date('2000-01-15T00:00:00.000Z'),
+            email: 'phani7@gmail.com',
+            phone: '+919876543210',
+          },
+          payments: [],
+        });
+
+      txSpy.mockImplementation((async (fn: any) =>
+        fn({
+          examApplication: { findUnique: findUniqueMock },
+          outboxEvent: { create: outboxCreateMock },
+        })) as any);
+
+      const notFound = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(notFound.statusCode).toBe(404);
+
+      const notConfirmed = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(notConfirmed.statusCode).toBe(409);
+      expect(notConfirmed.body.error).toContain('CONFIRMED');
+
+      const mismatchCandidate = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+        body: { candidateId: CANDIDATE_B_ID },
+      });
+      expect(mismatchCandidate.statusCode).toBe(409);
+      expect(mismatchCandidate.body.error).toContain('candidateId');
+
+      const noSuccessPayment = await invokeApp('POST', `/api/applications/${APPLICATION_ID}/sync`, {
+        headers: { 'x-admin-api-key': TEST_ADMIN_KEY },
+      });
+      expect(noSuccessPayment.statusCode).toBe(409);
+      expect(noSuccessPayment.body.error).toContain('successful payment');
+
+      expect(outboxCreateMock).not.toHaveBeenCalled();
     });
   });
 });

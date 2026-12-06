@@ -3,6 +3,7 @@ import { ApplicationStatus, ExamStatus, PaymentStatus, Prisma } from '@prisma/cl
 import { createEventEnvelope, EVENT_TYPES } from '../config/contracts';
 import { getPaymentWebhookSecret } from '../config/env';
 import { prisma } from '../config/prisma';
+import { buildApplicationConfirmedEvent } from '../outbox/events';
 import { enqueueOutboxEvent } from '../outbox/writer';
 import {
   ApplicationForbiddenError,
@@ -477,24 +478,15 @@ export async function processSimulatedCallback(
           phone?: string;
         };
 
-        const confirmedEvent = createEventEnvelope({
-          eventType: EVENT_TYPES.APPLICATION_CONFIRMED,
-          aggregateId: updatedApplication.id,
-          payload: {
-            applicationId: updatedApplication.id,
-            applicationNumber: updatedApplication.applicationNumber,
-            candidateId: updatedApplication.candidateId,
-            examId: updatedApplication.examId,
-            paymentId: updatedPayment.id,
-            gatewayTransactionId: updatedPayment.gatewayTransactionId ?? null,
-            candidateSnapshot: {
-              fullName: candidateWithContact.fullName,
-              dateOfBirth: candidateWithContact.dateOfBirth.toISOString().slice(0, 10),
-              ...(candidateWithContact.email ? { email: candidateWithContact.email } : {}),
-              ...(candidateWithContact.phone ? { phone: candidateWithContact.phone } : {}),
-            },
-            confirmedAt: updatedPayment.updatedAt.toISOString(),
-          },
+        const confirmedEvent = buildApplicationConfirmedEvent({
+          applicationId: updatedApplication.id,
+          applicationNumber: updatedApplication.applicationNumber,
+          candidateId: updatedApplication.candidateId,
+          examId: updatedApplication.examId,
+          paymentId: updatedPayment.id,
+          gatewayTransactionId: updatedPayment.gatewayTransactionId ?? null,
+          candidate: candidateWithContact,
+          confirmedAt: updatedPayment.updatedAt,
         });
 
         await enqueueOutboxEvent(tx, {

@@ -3,12 +3,16 @@ import {
   createApplicationController,
   getApplicationByIdController,
   listMyApplicationsController,
+  syncApplicationController,
 } from '../controllers/application.controller';
-import { requireAuth } from '../middlewares/auth.middleware';
+import { requireAdmin, requireAuth } from '../middlewares/auth.middleware';
 
 export const applicationRouter = Router();
 
-// All application routes require an authenticated candidate
+// Admin-only synchronization for already-confirmed applications (must precede candidate requireAuth)
+applicationRouter.post('/:applicationId/sync', requireAdmin, syncApplicationController);
+
+// All candidate application routes require an authenticated candidate
 applicationRouter.use(requireAuth);
 
 applicationRouter.post('/', createApplicationController);

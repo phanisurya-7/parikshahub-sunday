@@ -119,6 +119,17 @@ export function EyeOffIcon({ className = 'icon-sm', ...props }: IconProps) {
   );
 }
 
+export function IdCardIcon({ className = 'icon-sm', ...props }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className={className} aria-hidden="true" {...props}>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <circle cx="8.5" cy="11" r="2" />
+      <path d="M5.8 15.5c.7-1.3 1.7-2 2.7-2s2 .7 2.7 2" strokeLinecap="round" />
+      <path d="M14 10h4.5M14 14h4.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function GovBuildingIllustration({ className = 'hero-illustration', ...props }: IconProps) {
   return (
     <svg viewBox="0 0 360 250" fill="none" className={className} aria-hidden="true" {...props}>

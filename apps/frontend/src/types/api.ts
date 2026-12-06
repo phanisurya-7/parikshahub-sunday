@@ -200,6 +200,32 @@ export interface ApplicationListResponse {
   applications: ApplicationItem[];
 }
 
+export type AdmitCardStatus = 'ISSUED' | 'REVOKED';
+
+export interface AdmitCardCentreSummary {
+  centreCode: string;
+  name: string;
+  district: string;
+}
+
+export interface AdmitCardMeta {
+  id: string;
+  applicationId: string;
+  examId: string;
+  version: number;
+  status: AdmitCardStatus;
+  checksumSha256: string;
+  issuedAt: string | null;
+  rollNumber: string;
+  seatNumber: number;
+  centre: AdmitCardCentreSummary;
+  downloadPath: string;
+}
+
+export interface AdmitCardMetaResponse {
+  admitCard: AdmitCardMeta;
+}
+
 export interface ApiErrorBody {
   error?: string;
   details?: Record<string, string[]>;

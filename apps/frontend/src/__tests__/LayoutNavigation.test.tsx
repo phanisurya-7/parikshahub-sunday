@@ -68,12 +68,16 @@ describe('Phase A: Design System, Navigation & Layouts', () => {
       'Dashboard',
       'Examinations',
       'My Applications',
+      'Admit Cards',
       'Payments',
       'My Profile',
       'Help & Support',
     ]) {
       expect(screen.getByRole('link', { name: label })).toBeTruthy();
     }
+    expect(screen.getByRole('link', { name: 'Admit Cards' }).getAttribute('href')).toBe(
+      '/admit-cards'
+    );
 
     const logoutBtn = screen.getByRole('button', { name: 'Logout' });
     fireEvent.click(logoutBtn);

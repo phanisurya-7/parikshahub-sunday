@@ -28,6 +28,31 @@ export class DuplicateExamCodeError extends Error {
   }
 }
 
+export class ExamNotFoundError extends Error {
+  public readonly statusCode = 404;
+
+  constructor(message = 'Exam not found') {
+    super(message);
+    this.name = 'ExamNotFoundError';
+  }
+}
+
+function buildExamCatalogUpsertedEvent(exam: SafeExam) {
+  return createEventEnvelope({
+    eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
+    aggregateId: exam.id,
+    payload: {
+      examId: exam.id,
+      examCode: exam.examCode,
+      title: exam.title,
+      status: exam.status,
+      applicationStartDate: exam.applicationStartDate.toISOString(),
+      applicationEndDate: exam.applicationEndDate.toISOString(),
+      applicationFee: exam.applicationFee.toString(),
+    },
+  });
+}
+
 /**
  * Lists only OPEN examinations whose application window is currently active.
  */
@@ -72,19 +97,7 @@ export async function createExam(input: CreateExamInput): Promise<SafeExam> {
         select: SAFE_EXAM_SELECT,
       });
 
-      const examEvent = createEventEnvelope({
-        eventType: EVENT_TYPES.EXAM_CATALOG_UPSERTED,
-        aggregateId: exam.id,
-        payload: {
-          examId: exam.id,
-          examCode: exam.examCode,
-          title: exam.title,
-          status: exam.status,
-          applicationStartDate: exam.applicationStartDate.toISOString(),
-          applicationEndDate: exam.applicationEndDate.toISOString(),
-          applicationFee: exam.applicationFee.toString(),
-        },
-      });
+      const examEvent = buildExamCatalogUpsertedEvent(exam);
 
       await enqueueOutboxEvent(tx, {
         aggregateType: 'Exam',
@@ -99,4 +112,38 @@ export async function createExam(input: CreateExamInput): Promise<SafeExam> {
     }
     throw error;
   }
+}
+
+export interface SyncExamCatalogResult {
+  exam: SafeExam;
+  outboxEventId: string;
+}
+
+/**
+ * Emits an ExamCatalogUpserted.v1 transactional outbox event for an already-existing
+ * examination without creating or modifying the exam row.
+ */
+export async function syncExamCatalog(examId: string): Promise<SyncExamCatalogResult> {
+  return prisma.$transaction(async (tx) => {
+    const exam = await tx.exam.findUnique({
+      where: { id: examId },
+      select: SAFE_EXAM_SELECT,
+    });
+
+    if (!exam) {
+      throw new ExamNotFoundError();
+    }
+
+    const examEvent = buildExamCatalogUpsertedEvent(exam);
+
+    await enqueueOutboxEvent(tx, {
+      aggregateType: 'Exam',
+      event: examEvent,
+    });
+
+    return {
+      exam,
+      outboxEventId: examEvent.eventId,
+    };
+  });
 }

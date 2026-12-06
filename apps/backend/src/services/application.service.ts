@@ -1,6 +1,8 @@
 import crypto from 'crypto';
-import { ApplicationStatus, ExamStatus, Prisma } from '@prisma/client';
+import { ApplicationStatus, ExamStatus, PaymentStatus, Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { buildApplicationConfirmedEvent } from '../outbox/events';
+import { enqueueOutboxEvent } from '../outbox/writer';
 
 const SAFE_EXAM_SUMMARY_SELECT = {
   id: true,
@@ -71,6 +73,15 @@ export class ApplicationForbiddenError extends Error {
   constructor(message = 'You do not have permission to view this application') {
     super(message);
     this.name = 'ApplicationForbiddenError';
+  }
+}
+
+export class ApplicationSyncPreconditionError extends Error {
+  public readonly statusCode = 409;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApplicationSyncPreconditionError';
   }
 }
 
@@ -196,4 +207,99 @@ export async function getCandidateApplicationById(
   }
 
   return application;
+}
+
+export interface SyncApplicationResult {
+  application: SafeApplication;
+  paymentId: string;
+  outboxEventId: string;
+}
+
+/**
+ * Emits an ApplicationConfirmed.v1 transactional outbox event for an already-CONFIRMED
+ * application with a verified SUCCESS payment without modifying application or payment state.
+ */
+export async function syncConfirmedApplication(
+  applicationId: string,
+  expected?: { candidateId?: string; examId?: string }
+): Promise<SyncApplicationResult> {
+  return prisma.$transaction(async (tx) => {
+    const application = await tx.examApplication.findUnique({
+      where: { id: applicationId },
+      select: {
+        ...SAFE_APPLICATION_SELECT,
+        candidate: {
+          select: {
+            fullName: true,
+            dateOfBirth: true,
+            email: true,
+            phone: true,
+          },
+        },
+        payments: {
+          where: { status: PaymentStatus.SUCCESS },
+          orderBy: { updatedAt: 'desc' },
+          take: 1,
+          select: {
+            id: true,
+            gatewayTransactionId: true,
+            updatedAt: true,
+          },
+        },
+      },
+    });
+
+    if (!application) {
+      throw new ApplicationNotFoundError();
+    }
+
+    if (expected?.candidateId && application.candidateId !== expected.candidateId) {
+      throw new ApplicationSyncPreconditionError(
+        'Supplied candidateId does not match the application record'
+      );
+    }
+
+    if (expected?.examId && application.examId !== expected.examId) {
+      throw new ApplicationSyncPreconditionError(
+        'Supplied examId does not match the application record'
+      );
+    }
+
+    if (application.status !== ApplicationStatus.CONFIRMED) {
+      throw new ApplicationSyncPreconditionError(
+        `Application must be CONFIRMED before synchronization (current status: ${application.status})`
+      );
+    }
+
+    const successfulPayment = application.payments[0];
+    if (!successfulPayment) {
+      throw new ApplicationSyncPreconditionError(
+        'Application does not have a successful payment record'
+      );
+    }
+
+    const confirmedEvent = buildApplicationConfirmedEvent({
+      applicationId: application.id,
+      applicationNumber: application.applicationNumber,
+      candidateId: application.candidateId,
+      examId: application.examId,
+      paymentId: successfulPayment.id,
+      gatewayTransactionId: successfulPayment.gatewayTransactionId ?? null,
+      candidate: application.candidate,
+      confirmedAt: successfulPayment.updatedAt ?? application.updatedAt,
+    });
+
+    await enqueueOutboxEvent(tx, {
+      aggregateType: 'ExamApplication',
+      event: confirmedEvent,
+    });
+
+    const { candidate: _candidate, payments: _payments, ...safeApplication } = application;
+
+    return {
+      application: safeApplication,
+      paymentId: successfulPayment.id,
+      outboxEventId: confirmedEvent.eventId,
+    };
+  });
 }

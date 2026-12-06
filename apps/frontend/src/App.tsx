@@ -3,6 +3,7 @@ import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { DashboardLayout } from './components/layout/DashboardLayout';
 import { PortalLayout } from './components/layout/PortalLayout';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { AdmitCardsPage } from './pages/AdmitCardsPage';
 import { CandidateDashboard } from './pages/CandidateDashboard';
 import { ExamDetailPage } from './pages/ExamDetailPage';
 import { ExamsPage } from './pages/ExamsPage';
@@ -29,6 +30,10 @@ const DASHBOARD_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/applications': {
     title: 'My Applications',
     subtitle: 'Track submitted examination applications',
+  },
+  '/admit-cards': {
+    title: 'Admit Cards',
+    subtitle: 'View and download hall tickets for confirmed applications',
   },
   '/payments': {
     title: 'Fee Payments',
@@ -115,6 +120,7 @@ export default function App() {
           <Route element={<ProtectedDashboardShell />}>
             <Route path="/dashboard" element={<CandidateDashboard />} />
             <Route path="/applications" element={<MyApplicationsPage />} />
+            <Route path="/admit-cards" element={<AdmitCardsPage />} />
             <Route path="/payments" element={<PaymentsPage />} />
             <Route path="/profile" element={<ProfilePage />} />
           </Route>

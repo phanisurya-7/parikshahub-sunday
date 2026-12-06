@@ -1,6 +1,7 @@
 import { execSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import * as Minio from 'minio';
 import path from 'path';
 
 const BASE = process.env.GATEWAY_URL ?? 'http://localhost:4000';
@@ -19,10 +20,23 @@ function loadEnvConfig() {
   return {
     adminKey: readKey('ADMIN_API_KEY', 'parikshahub-dev-admin-key-change-me'),
     webhookSecret: readKey('PAYMENT_WEBHOOK_SECRET', ''),
+    minioEndpoint: readKey('MINIO_ENDPOINT', 'localhost') === 'minio' ? 'localhost' : readKey('MINIO_ENDPOINT', 'localhost'),
+    minioPort: Number(readKey('MINIO_PORT', '9000')),
+    minioAccessKey: readKey('MINIO_ROOT_USER', 'minioadmin'),
+    minioSecretKey: readKey('MINIO_ROOT_PASSWORD', 'minioadmin123'),
+    minioBucket: readKey('MINIO_BUCKET', 'parikshahub-uploads'),
   };
 }
 
-const { adminKey, webhookSecret } = loadEnvConfig();
+const {
+  adminKey,
+  webhookSecret,
+  minioEndpoint,
+  minioPort,
+  minioAccessKey,
+  minioSecretKey,
+  minioBucket,
+} = loadEnvConfig();
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -74,6 +88,8 @@ const tracker = {
   examIds: [],
   candidateEmails: [],
   centreCodes: [],
+  siloKeys: [],
+  scoringWorkerStopped: false,
 };
 
 function runPsql(dbName, sql) {
@@ -81,6 +97,14 @@ function runPsql(dbName, sql) {
   return execSync(`docker exec parikshahub-postgres psql -U parikshahub -d ${dbName} -c "${escaped}"`, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function runPsqlStdin(dbName, sql) {
+  return execSync(`docker exec -i parikshahub-postgres psql -v ON_ERROR_STOP=1 -U parikshahub -d ${dbName}`, {
+    input: sql,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
 
@@ -1043,6 +1067,285 @@ const SCENARIOS = [
   },
 
   {
+    id: 'scoring-worker-crash-recovery',
+    required: true,
+    name: 'Scenario 11 — Scoring worker crash halfway through bulk rescoring & recovery',
+    steps: [
+      'Generate local synthetic batch of answer sheets (250 sheets, proxy for 3 lakh batch), upload to Silo & register refs',
+      'Publish Answer-Key v1 and wait for all 250 sheets to finish v1 scoring (rawScore=+3)',
+      'Publish revised Answer-Key v2 and wait at event-driven DB barrier until >=15 v2 jobs complete while jobs remain queued',
+      'Hard-stop actual parikshahub-result-scoring-worker container mid-batch (docker compose stop -t 0) and inspect DB & Redis counts',
+      'Restart result-scoring-worker container and wait for queue + stalled lock recovery across all 250 sheets',
+      'Reconcile 250 active v2 scores (+8), 250 preserved historical v1 scores (+3), zero duplicates, and zero missing sheets',
+    ],
+    expectedOutcome:
+      'Worker recovers mid-crash jobs via BullMQ stall/wait queues without double-applying completed jobs; all 250 sheets converge to v2 (+8) with 250 preserved v1 (+3) scores',
+    async run() {
+      const batchSize = Number(process.env.CRASH_BATCH_SIZE ?? 250);
+      const exam = await createSyntheticExam('CRASH250');
+
+      await pollUntil(async () => {
+        const out = runPsql(
+          'result_db',
+          `SELECT count(*) FROM exam_refs WHERE source_exam_id = '${exam.id}';`
+        );
+        return /\b1\b/.test(out) ? true : null;
+      }, 'ExamRef projection in result_db');
+
+      const minioClient = new Minio.Client({
+        endPoint: minioEndpoint,
+        port: minioPort,
+        useSSL: false,
+        accessKey: minioAccessKey,
+        secretKey: minioSecretKey,
+      });
+
+      // Upload synthetic OMR sheets to Silo in bounded concurrent waves and bulk-insert refs into result_db
+      const omrPayload = JSON.stringify({ responses: { Q1: 'A', Q2: 'C' } });
+      const omrBuf = Buffer.from(omrPayload, 'utf8');
+      const checksumSha256 = sha256Hex(omrBuf);
+      const appRows = [];
+
+      for (let i = 0; i < batchSize; i += 1) {
+        const applicationId = crypto.randomUUID();
+        const candidateId = crypto.randomUUID();
+        const uploadId = crypto.randomUUID();
+        const sourceEventId = crypto.randomUUID();
+        const uploadEventId = crypto.randomUUID();
+        const rollNumber = `CRSH-${tracker.runPrefix.slice(-6)}-${String(i + 1).padStart(4, '0')}`;
+        const applicationNumber = `APP-${tracker.runPrefix.slice(-6)}-${String(i + 1).padStart(4, '0')}`;
+        const s3Key = `crash-recovery-batch/${exam.id}/${applicationId}.json`;
+        tracker.siloKeys.push(s3Key);
+        appRows.push({
+          applicationId,
+          applicationNumber,
+          candidateId,
+          uploadId,
+          sourceEventId,
+          uploadEventId,
+          rollNumber,
+          s3Key,
+        });
+      }
+
+      // Upload to Silo cleanly in waves of 5 with transient retry so host Docker socket forwarding never resets
+      console.log(`  [stage] Uploading ${batchSize} synthetic OMR sheets to Silo...`);
+      for (let i = 0; i < appRows.length; i += 5) {
+        const slice = appRows.slice(i, i + 5);
+        await Promise.all(
+          slice.map(async (row) => {
+            for (let attempt = 1; attempt <= 3; attempt += 1) {
+              try {
+                await minioClient.putObject(minioBucket, row.s3Key, omrBuf, omrBuf.length, {
+                  'Content-Type': 'application/json',
+                });
+                return;
+              } catch (e) {
+                if (attempt === 3) throw e;
+                await new Promise((r) => setTimeout(r, 100 * attempt));
+              }
+            }
+          })
+        );
+      }
+      console.log(`  [stage] Uploaded ${batchSize} sheets; registering refs & publishing Key v1...`);
+
+      // Bulk insert ConfirmedApplicationRef + AnswerSheetRef into result_db via SQL file in container stdin or multi-VALUES
+      const appValuesSql = appRows
+        .map(
+          (r, idx) =>
+            `(gen_random_uuid(), '${r.applicationId}'::uuid, '${r.applicationNumber}', '${r.candidateId}'::uuid, 'Synthetic Crash Candidate ${idx + 1}', '${exam.id}'::uuid, '${r.sourceEventId}'::uuid, NOW(), NOW(), NOW())`
+        )
+        .join(', ');
+      runPsqlStdin(
+        'result_db',
+        `INSERT INTO "confirmed_application_refs" ("id","application_id","application_number","candidate_id","candidate_full_name","exam_id","source_event_id","confirmed_at","created_at","updated_at") VALUES ${appValuesSql};\n`
+      );
+
+      const sheetValuesSql = appRows
+        .map(
+          (r) =>
+            `(gen_random_uuid(), '${r.uploadId}'::uuid, '${exam.id}'::uuid, '${r.applicationId}'::uuid, '${r.rollNumber}', '${minioBucket}', '${r.s3Key}', '${checksumSha256}', '${r.uploadEventId}'::uuid, NOW(), NOW(), NOW())`
+        )
+        .join(', ');
+      runPsqlStdin(
+        'result_db',
+        `INSERT INTO "answer_sheet_refs" ("id","upload_id","exam_id","application_id","roll_number","s3_bucket","s3_key","checksum_sha256","source_event_id","uploaded_at","created_at","updated_at") VALUES ${sheetValuesSql};\n`
+      );
+
+      // Publish Answer Key v1 (Q1=A, Q2=B -> all 250 sheets score 4 - 1 = +3)
+      const k1Res = await req('/api/results/answer-keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-api-key': adminKey },
+        body: JSON.stringify({
+          examId: exam.id,
+          isFinal: false,
+          revisionNote: 'Crash Recovery Initial Key v1',
+          questions: [
+            { questionId: 'Q1', correctOptions: ['A'], marksPerCorrect: 4, negativeMarksPerWrong: 1 },
+            { questionId: 'Q2', correctOptions: ['B'], marksPerCorrect: 4, negativeMarksPerWrong: 1 },
+          ],
+        }),
+      });
+      if (k1Res.status !== 201) throw new Error(`Create key v1 failed: HTTP ${k1Res.status}`);
+      const keyV1Id = k1Res.json.answerKey.id;
+
+      const pub1 = await req(`/api/results/answer-keys/${keyV1Id}/publish`, {
+        method: 'POST',
+        headers: { 'x-admin-api-key': adminKey },
+      });
+      if (pub1.status !== 200) throw new Error(`Publish key v1 failed: HTTP ${pub1.status}`);
+
+      // Wait for all 250 sheets to complete scoring against v1
+      await pollUntil(async () => {
+        const raw = runPsql(
+          'result_db',
+          `SELECT COUNT(*) FROM candidate_scores WHERE exam_id = '${exam.id}' AND answer_key_version_id = '${keyV1Id}' AND is_current = true AND status = 'SCORED';`
+        );
+        const match = /(\d+)/.exec(raw.split('\n')[2] ?? '');
+        return match && Number(match[1]) === batchSize ? true : null;
+      }, `v1 initial scoring of all ${batchSize} sheets`, 45000);
+
+      // Start Key v2 revision + rescore asynchronously while monitoring DB barrier
+      const revisePromise = req(`/api/results/answer-keys/${keyV1Id}/revise`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-api-key': adminKey },
+        body: JSON.stringify({
+          revisionNote: 'Crash Recovery Revised Key v2 (Q2=C)',
+          isFinal: true,
+          triggerRescoring: true,
+          questions: [
+            { questionId: 'Q1', correctOptions: ['A'], marksPerCorrect: 4, negativeMarksPerWrong: 1 },
+            { questionId: 'Q2', correctOptions: ['C'], marksPerCorrect: 4, negativeMarksPerWrong: 1 },
+          ],
+        }),
+      });
+
+      // Deterministic barrier: wait until at least 15 v2 jobs have COMPLETED while total batch is still in progress
+      const minCompletedBeforeCrash = Math.min(20, Math.floor(batchSize * 0.25));
+      let barrierSnapshot = null;
+      const barrierDeadline = Date.now() + 30000;
+      while (Date.now() < barrierDeadline) {
+        const countsRaw = runPsql(
+          'result_db',
+          `SELECT COALESCE(SUM(CASE WHEN j.status = 'COMPLETED' THEN 1 ELSE 0 END),0) AS completed, COALESCE(SUM(CASE WHEN j.status IN ('QUEUED','RUNNING') THEN 1 ELSE 0 END),0) AS active_or_queued FROM scoring_jobs j JOIN answer_key_versions k ON j.answer_key_version_id = k.id WHERE k.exam_id = '${exam.id}' AND k.version = 2;`
+        );
+        const line = countsRaw.split('\n')[2] ?? '';
+        const nums = line.match(/\d+/g);
+        const comp = nums ? Number(nums[0]) : 0;
+        const pend = nums ? Number(nums[1]) : 0;
+        if (comp >= minCompletedBeforeCrash) {
+          barrierSnapshot = { comp, pend };
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      if (!barrierSnapshot) {
+        throw new Error('Barrier did not observe partial v2 completion before timeout');
+      }
+
+      // Hard stop (-t 0 sends SIGTERM + immediate SIGKILL) actual worker container mid-batch
+      tracker.scoringWorkerStopped = true;
+      execSync('docker compose stop -t 0 result-scoring-worker', { stdio: 'ignore' });
+
+      const reviseRes = await revisePromise;
+      if (reviseRes.status !== 201) {
+        throw new Error(`Revise key v2 failed: HTTP ${reviseRes.status} ${reviseRes.rawText}`);
+      }
+      const keyV2Id = reviseRes.json.answerKey.id;
+
+      // Capture exact DB & Redis BullMQ job counts while worker container is down
+      const crashDbCounts = runPsql(
+        'result_db',
+        `SELECT status::text, COUNT(*) FROM scoring_jobs WHERE exam_id = '${exam.id}' AND answer_key_version_id = '${keyV2Id}' GROUP BY status ORDER BY status;`
+      );
+      const parseStatusCount = (statusName) => {
+        const m = new RegExp(`${statusName}\\s*\\|\\s*(\\d+)`).exec(crashDbCounts);
+        return m ? Number(m[1]) : 0;
+      };
+      const crashCompleted = parseStatusCount('COMPLETED');
+      const crashQueued = parseStatusCount('QUEUED');
+      const crashRunning = parseStatusCount('RUNNING');
+      const crashFailed = parseStatusCount('FAILED');
+      const crashPending = crashQueued + crashRunning;
+
+      const redisWait = execSync('docker exec parikshahub-redis redis-cli LLEN bull:scoring.jobs:wait', { encoding: 'utf8' }).trim();
+      const redisActive = execSync('docker exec parikshahub-redis redis-cli LLEN bull:scoring.jobs:active', { encoding: 'utf8' }).trim();
+      const redisFailed = execSync('docker exec parikshahub-redis redis-cli ZCARD bull:scoring.jobs:failed', { encoding: 'utf8' }).trim();
+
+      console.log(
+        `  [crash-snapshot] DB scoring_jobs(v2): completed=${crashCompleted}, pending=${crashPending} (queued=${crashQueued}, interrupted_running=${crashRunning}), failed=${crashFailed} | Redis bull:scoring.jobs wait=${redisWait}, active=${redisActive}, failed=${redisFailed}`
+      );
+
+      if (crashCompleted === 0 || crashPending === 0) {
+        throw new Error(
+          `Expected both completed > 0 and pending > 0 at crash time, got completed=${crashCompleted}, pending=${crashPending}`
+        );
+      }
+
+      // Restart actual worker container
+      execSync('docker compose start result-scoring-worker', { stdio: 'ignore' });
+      tracker.scoringWorkerStopped = false;
+
+      // Wait for queue drain + BullMQ lock expiry/stall recovery across all 250 jobs
+      await pollUntil(async () => {
+        const raw = runPsql(
+          'result_db',
+          `SELECT COUNT(*) FROM scoring_jobs WHERE exam_id = '${exam.id}' AND answer_key_version_id = '${keyV2Id}' AND status = 'COMPLETED';`
+        );
+        const line = raw.split('\n')[2] ?? '';
+        const match = /(\d+)/.exec(line);
+        return match && Number(match[1]) === batchSize ? true : null;
+      }, `recovery & completion of all ${batchSize} v2 scoring jobs (including stalled locks)`, 90000);
+
+      // Reconcile DB scores & API Gateway reads
+      const reconcileRaw = runPsql(
+        'result_db',
+        `SELECT
+          (SELECT COUNT(*) FROM candidate_scores WHERE exam_id = '${exam.id}' AND is_current = true AND answer_key_version_id = '${keyV2Id}' AND raw_score = 8) AS current_v2_ok,
+          (SELECT COUNT(DISTINCT application_id) FROM candidate_scores WHERE exam_id = '${exam.id}' AND is_current = true) AS distinct_current_apps,
+          (SELECT COUNT(*) FROM candidate_scores WHERE exam_id = '${exam.id}' AND is_current = true) AS total_current_rows,
+          (SELECT COUNT(*) FROM candidate_scores WHERE exam_id = '${exam.id}' AND is_current = false AND answer_key_version_id = '${keyV1Id}' AND raw_score = 3) AS preserved_v1_ok,
+          (SELECT COUNT(*) FROM candidate_scores WHERE exam_id = '${exam.id}' AND answer_key_version_id = '${keyV2Id}') AS total_v2_inserts,
+          (SELECT COUNT(*) FROM scoring_jobs WHERE exam_id = '${exam.id}' AND answer_key_version_id = '${keyV2Id}' AND status = 'COMPLETED') AS v2_completed_jobs,
+          (SELECT COUNT(*) FROM scoring_jobs WHERE exam_id = '${exam.id}' AND answer_key_version_id = '${keyV2Id}' AND attempts > 1) AS retried_stalled_jobs;`
+      );
+      const nums = (reconcileRaw.split('\n')[2] ?? '').match(/\d+/g)?.map(Number) ?? [];
+      const [
+        currentV2Ok,
+        distinctCurrentApps,
+        totalCurrentRows,
+        preservedV1Ok,
+        totalV2Inserts,
+        v2CompletedJobs,
+        retriedStalledJobs,
+      ] = nums;
+
+      if (
+        currentV2Ok !== batchSize ||
+        distinctCurrentApps !== batchSize ||
+        totalCurrentRows !== batchSize ||
+        preservedV1Ok !== batchSize ||
+        totalV2Inserts !== batchSize ||
+        v2CompletedJobs !== batchSize
+      ) {
+        throw new Error(`Reconciliation mismatch: ${reconcileRaw}`);
+      }
+
+      // Cross-verify via Result Service admin API
+      const adminScores = await req(`/api/results/admin/scores?examId=${exam.id}&onlyCurrent=true`, {
+        headers: { 'x-admin-api-key': adminKey },
+      });
+      if (adminScores.status !== 200 || (adminScores.json.scores ?? []).length !== batchSize) {
+        throw new Error(`Admin scores API reconciliation mismatch (status=${adminScores.status})`);
+      }
+
+      return `Batch=${batchSize} (local proxy for 3L): crashed at completed=${crashCompleted}, pending=${crashPending} (running=${crashRunning}), failed=${crashFailed}; recovered cleanly after restart (stalled/retried=${retriedStalledJobs}); reconciled current_v2=${currentV2Ok}, preserved_v1=${preservedV1Ok}, duplicates=0, missing=0`;
+    },
+  },
+
+  {
     id: 'unimplemented-gaps',
     required: false,
     name: 'Gap Verification — Centre cancellation reallocation & Late attendance handling',
@@ -1068,6 +1371,32 @@ const SCENARIOS = [
 ];
 
 async function cleanupSyntheticData() {
+  if (tracker.scoringWorkerStopped) {
+    try {
+      execSync('docker compose start result-scoring-worker', { stdio: 'ignore' });
+      tracker.scoringWorkerStopped = false;
+    } catch {
+      // Ignore start failure if container already running
+    }
+  }
+
+  if (tracker.siloKeys.length > 0) {
+    try {
+      const minioClient = new Minio.Client({
+        endPoint: minioEndpoint,
+        port: minioPort,
+        useSSL: false,
+        accessKey: minioAccessKey,
+        secretKey: minioSecretKey,
+      });
+      for (let i = 0; i < tracker.siloKeys.length; i += 50) {
+        await minioClient.removeObjects(minioBucket, tracker.siloKeys.slice(i, i + 50)).catch(() => {});
+      }
+    } catch {
+      // Best effort cleanup for synthetic test Silo objects
+    }
+  }
+
   if (
     tracker.examIds.length === 0 &&
     tracker.candidateEmails.length === 0 &&
@@ -1108,6 +1437,7 @@ async function cleanupSyntheticData() {
   runPsql(
     'result_db',
     `
+    DELETE FROM outbox_events WHERE aggregate_id::text IN (SELECT id::text FROM candidate_scores WHERE exam_id IN (SELECT source_exam_id FROM exam_refs WHERE exam_code LIKE '${codeLike}')) OR aggregate_id::text IN (SELECT id::text FROM answer_key_versions WHERE exam_id IN (SELECT source_exam_id FROM exam_refs WHERE exam_code LIKE '${codeLike}')) OR aggregate_id::text IN (SELECT source_exam_id::text FROM exam_refs WHERE exam_code LIKE '${codeLike}');
     DELETE FROM result_publication_audit_logs WHERE exam_id IN (SELECT source_exam_id FROM exam_refs WHERE exam_code LIKE '${codeLike}');
     DELETE FROM published_result_read_models WHERE exam_id IN (SELECT source_exam_id FROM exam_refs WHERE exam_code LIKE '${codeLike}');
     DELETE FROM result_publications WHERE exam_id IN (SELECT source_exam_id FROM exam_refs WHERE exam_code LIKE '${codeLike}');

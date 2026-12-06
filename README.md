@@ -64,7 +64,8 @@ npm run scenarios
 # Run a single assessment scenario
 npm run scenarios -- --scenario payment-duplicate
 # Available IDs: payment-duplicate, centre-allocation, admit-card-recovery,
-# answer-sheet-resumable, key-revision-rescoring, publication-and-notifications, unimplemented-gaps
+# answer-sheet-resumable, key-revision-rescoring, scoring-worker-crash-recovery,
+# publication-and-notifications, unimplemented-gaps
 
 # Run the reproducible HTTP load test (ramp-up -> steady-state -> ramp-down)
 npm run load-test

@@ -11,3 +11,16 @@ export type CreateApplicationInput = z.infer<typeof createApplicationSchema>;
 export const applicationIdParamSchema = z.object({
   id: z.string().uuid('Invalid application ID'),
 });
+
+export const syncApplicationParamSchema = z.object({
+  applicationId: z.string().uuid('Invalid applicationId'),
+});
+
+export const syncApplicationBodySchema = z
+  .strictObject({
+    candidateId: z.string().uuid('candidateId must be a valid UUID').optional(),
+    examId: z.string().uuid('examId must be a valid UUID').optional(),
+  })
+  .optional();
+
+export type SyncApplicationBodyInput = NonNullable<z.infer<typeof syncApplicationBodySchema>>;
